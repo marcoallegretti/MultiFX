@@ -1,0 +1,6 @@
+build*/
+.vs/
+.vscode/
+*.user
+*.vst3/
+*.component/
