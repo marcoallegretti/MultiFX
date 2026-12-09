@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace mfx
 {
@@ -16,6 +17,10 @@ constexpr float filterGain = 0.7f;
 constexpr float distortionGain = 0.7f;
 constexpr float freezeLoopGain = 0.999f;
 constexpr float inputCeiling = 1.0e4f;
+constexpr double ringPeakFactor = 8.0;
+constexpr double filterSettleSamples = 3.0;
+constexpr double transposerLongestTap = Transposer::window + Transposer::crossfade + 1.0;
+const double fastestFloatPoleDecay = 0.5 * std::log (1.0 / std::numeric_limits<float>::epsilon());
 
 int nextPowerOfTwo (int n)
 {
@@ -31,6 +36,34 @@ float decibelsToGain (float decibels) { return (float) std::pow (10.0, (double) 
 
 float sanitise (float x) { return std::isfinite (x) ? std::clamp (x, -inputCeiling, inputCeiling) : 0.f; }
 
+}
+
+double tailSeconds (const Settings& s, double sampleRate)
+{
+    if (! (ranges::mix.limit (s.mix) > 0.f))
+        return 0.0;
+    if (s.freeze)
+        return std::numeric_limits<double>::infinity();
+
+    const float rate = clampedRate (sampleRate);
+    const double g = prewarp (pi / rate, ranges::cutoff.limit (s.cutoff));
+    const double resonance = ranges::resonance.limit (s.resonance);
+    const double k = 1.0 / resonance;
+    const double decayPerSample = std::min (0.5 * std::log ((1.0 + g * k + g * g) / (1.0 - g * k + g * g)), fastestFloatPoleDecay);
+    const double nepers = std::log (ringPeakFactor * inputCeiling * std::max (1.0, g) * std::max (resonance, k * k) / stateResidue);
+    const double ring = ((nepers + std::log (nepers)) / decayPerSample + filterSettleSamples) / rate;
+    const double feedback = ranges::feedback.limit (s.feedback);
+    if (! (feedback > 0.0))
+        return ring;
+
+    const double loopPeak = distortionGain / (1.0 - feedback);
+    const double repeats = std::ceil (std::log (std::numeric_limits<float>::min() / loopPeak) / std::log (feedback));
+    const double transposerDelay = std::abs (ranges::pitch.limit (s.pitch)) > Transposer::activeThreshold
+                                       ? transposerLongestTap / rate
+                                       : 0.0;
+    const double period = secondsPerMinute * beatsPerEcho (s.division) / (ranges::bpm.limit (s.bpm) * ranges::tapeSpeed.limit (s.tapeSpeed))
+                        + transposerDelay;
+    return ring + repeats * period;
 }
 
 Engine::Engine()
@@ -66,9 +99,8 @@ void Engine::prepare (double sampleRate, const Settings& settings)
 
 void Engine::reset()
 {
-    std::fill (delayLeft.begin(), delayLeft.end(), 0.f);
-    std::fill (delayRight.begin(), delayRight.end(), 0.f);
     writePosition = 0;
+    writtenSinceReset = 0;
     resonantLeft = resonantRight = dampingLeft = dampingRight = {};
     ringPhasor.reset();
     gatePhasor.reset();
@@ -110,7 +142,7 @@ void Engine::setSettings (const Settings& s)
     mix.setTarget (ranges::mix.limit (s.mix));
     outputGain.setTarget (decibelsToGain (ranges::outputGainDb.limit (s.outputGainDb)));
 
-    delayAtOneBpm = 60.f * rate / std::ldexp (1.f, ranges::division.limit (s.division) - 1);
+    delayAtOneBpm = secondsPerMinute * rate * beatsPerEcho (s.division);
     levels = std::ldexp (1.f, ranges::bits.limit (s.bits) - 1);
     inverseLevels = 1.f / levels;
     limiter = s.limiter;
@@ -124,10 +156,12 @@ Frame Engine::readDelay (float delay) const
     const float floored = std::floor (delay);
     const float firstWeight = 1.f - delay + floored;
     const float secondWeight = delay - floored;
-    const auto first = (std::size_t) ((writePosition - firstTap) & delayMask);
-    const auto second = (std::size_t) ((writePosition - secondTap) & delayMask);
-    return { delayLeft[first] * firstWeight + secondWeight * delayLeft[second],
-             delayRight[first] * firstWeight + secondWeight * delayRight[second] };
+    auto read = [this] (const std::vector<float>& line, int tap)
+    {
+        return tap <= writtenSinceReset ? line[(std::size_t) ((writePosition - tap) & delayMask)] : 0.f;
+    };
+    return { read (delayLeft, firstTap) * firstWeight + secondWeight * read (delayLeft, secondTap),
+             read (delayRight, firstTap) * firstWeight + secondWeight * read (delayRight, secondTap) };
 }
 
 void Engine::writeDelay (Frame frame)
@@ -135,6 +169,7 @@ void Engine::writeDelay (Frame frame)
     delayLeft[(std::size_t) writePosition] = frame.left;
     delayRight[(std::size_t) writePosition] = frame.right;
     writePosition = (writePosition + 1) & delayMask;
+    writtenSinceReset = std::min (writtenSinceReset + 1, delayMask + 1);
 }
 
 float Engine::crush (float x) const

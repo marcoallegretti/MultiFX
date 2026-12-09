@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <numbers>
@@ -80,6 +81,40 @@ Stereo noise (int n, std::uint32_t seed)
     return audio;
 }
 
+Stereo fullScaleNoise (int n, std::uint32_t seed)
+{
+    auto audio = noise (n, seed);
+    for (int i = 0; i < n; ++i)
+    {
+        audio.left[(std::size_t) i] *= 2.f;
+        audio.right[(std::size_t) i] *= 2.f;
+    }
+    return audio;
+}
+
+void shortestEcho (mfx::Settings& s)
+{
+    s.bpm = mfx::ranges::bpm.maximum;
+    s.division = mfx::ranges::division.maximum;
+    s.tapeSpeed = mfx::ranges::tapeSpeed.maximum;
+}
+
+long long lastAudibleSample (mfx::Engine& engine, long long length)
+{
+    long long last = -1;
+    Stereo chunk (8192);
+    for (long long done = 0; done < length; done += chunk.size())
+    {
+        std::fill (chunk.left.begin(), chunk.left.end(), 0.f);
+        std::fill (chunk.right.begin(), chunk.right.end(), 0.f);
+        render (engine, chunk);
+        for (int i = 0; i < chunk.size(); ++i)
+            if (chunk.left[(std::size_t) i] != 0.f || chunk.right[(std::size_t) i] != 0.f)
+                last = done + i;
+    }
+    return last;
+}
+
 bool identical (const Stereo& a, const Stereo& b)
 {
     return a.left == b.left && a.right == b.right;
@@ -99,6 +134,11 @@ void processBlock (mfx::Engine& engine, const mfx::Settings& s, Stereo& audio) n
 {
     engine.setSettings (s);
     engine.process (audio.left.data(), audio.right.data(), audio.size());
+}
+
+void resetEngine (mfx::Engine& engine) noexcept MFX_NONBLOCKING
+{
+    engine.reset();
 }
 
 class EngineTests final : public juce::UnitTest
@@ -683,6 +723,172 @@ private:
             expectEquals (loud, 0);
         }
 
+        beginTest ("After bursts, held, resonant and Nyquist inputs up to the 1e4 ceiling, the output reaches exact zero within the tail, which over-reports it by less than 60 %, or twice through the pitch shifter at the shortest echo, from 22.05 to 192 kHz");
+        {
+            namespace r = mfx::ranges;
+            enum class Input { burst, held, ceiling, resonant, resonantCeiling, nyquistCeiling };
+            struct Case
+            {
+                const char* name;
+                double rate;
+                Input input;
+                std::function<void (mfx::Settings&)> apply;
+                double slack = 1.6;
+            };
+            const auto filterOnly = [] (mfx::Settings& s, float cutoff, float resonance)
+            {
+                s.feedback = 0.f;
+                s.cutoff = cutoff;
+                s.resonance = resonance;
+            };
+            const Case cases[] = {
+                { "defaults", 48000.0, Input::burst, [] (mfx::Settings&) {} },
+                { "defaults after held input", 48000.0, Input::held, [] (mfx::Settings&) {} },
+                { "3 bits", 48000.0, Input::burst, [] (mfx::Settings& s) { s.bits = r::bits.minimum; s.mix = 1.f; s.limiter = false; } },
+                { "feedback 0.9", 48000.0, Input::burst, [] (mfx::Settings& s) { s.feedback = 0.9f; } },
+                { "highest feedback at the shortest echo", 48000.0, Input::burst, [] (mfx::Settings& s) { s.feedback = r::feedback.maximum; shortestEcho (s); } },
+                { "highest feedback at the shortest echo after held input", 48000.0, Input::held, [] (mfx::Settings& s) { s.feedback = r::feedback.maximum; shortestEcho (s); } },
+                { "pitch +7 at half speed after held input", 48000.0, Input::held, [] (mfx::Settings& s) { s.pitch = 7.f; s.tapeSpeed = 0.5f; } },
+                { "pitch -12 at double speed", 48000.0, Input::burst, [] (mfx::Settings& s) { s.pitch = -12.f; s.tapeSpeed = 2.f; } },
+                { "ping-pong through a dark loop", 48000.0, Input::burst, [] (mfx::Settings& s) { s.pingPong = true; s.feedbackCutoff = r::feedbackCutoff.minimum; s.feedback = 0.8f; } },
+                { "hot and resonant", 48000.0, Input::burst, [] (mfx::Settings& s) { s.drive = r::drive.maximum; s.outputGainDb = r::outputGainDb.maximum; s.limiter = false; s.resonance = r::resonance.maximum; s.cutoff = r::cutoff.maximum; } },
+                { "ringing low-pass", 48000.0, Input::burst, [&] (mfx::Settings& s) { filterOnly (s, r::cutoff.minimum, r::resonance.maximum); s.bits = r::bits.minimum; } },
+                { "ringing low-pass after its resonance", 48000.0, Input::resonant, [&] (mfx::Settings& s) { filterOnly (s, r::cutoff.minimum, r::resonance.maximum); s.bits = r::bits.minimum; } },
+                { "ringing low-pass after its resonance at the 1e4 input ceiling", 48000.0, Input::resonantCeiling, [&] (mfx::Settings& s) { filterOnly (s, r::cutoff.minimum, r::resonance.maximum); } },
+                { "ringing low-pass after held input", 48000.0, Input::held, [&] (mfx::Settings& s) { filterOnly (s, r::cutoff.minimum, r::resonance.maximum); s.bits = r::bits.minimum; } },
+                { "ringing high-pass at the top cutoff after its resonance", 48000.0, Input::resonant, [&] (mfx::Settings& s) { filterOnly (s, r::cutoff.maximum, r::resonance.maximum); s.highPass = true; } },
+                { "slow high-pass after held input", 48000.0, Input::held, [&] (mfx::Settings& s) { filterOnly (s, r::cutoff.minimum, r::resonance.minimum); s.highPass = true; } },
+                { "slow low-pass after held input", 48000.0, Input::held, [&] (mfx::Settings& s) { filterOnly (s, r::cutoff.minimum, r::resonance.minimum); } },
+                { "slow low-pass after held input at the 1e4 input ceiling", 48000.0, Input::ceiling, [&] (mfx::Settings& s) { filterOnly (s, r::cutoff.minimum, r::resonance.minimum); } },
+                { "defaults without feedback", 48000.0, Input::burst, [] (mfx::Settings& s) { s.feedback = 0.f; } },
+                { "slow high-pass after held input at 44.1 kHz", 44100.0, Input::held, [&] (mfx::Settings& s) { filterOnly (s, r::cutoff.minimum, r::resonance.minimum); s.highPass = true; } },
+                { "ringing high-pass at the top cutoff after its resonance at 44.1 kHz", 44100.0, Input::resonant, [&] (mfx::Settings& s) { filterOnly (s, r::cutoff.maximum, r::resonance.maximum); s.highPass = true; } },
+                { "shortest echo through the pitch shifter at 44.1 kHz after held input", 44100.0, Input::held,
+                  [] (mfx::Settings& s) { s.pitch = r::pitch.minimum; shortestEcho (s); s.feedback = r::feedback.maximum; }, 2.0 },
+                { "critically damped cutoff above Nyquist after Nyquist input at the 1e4 ceiling at 22.05 kHz", 22050.0, Input::nyquistCeiling, [&] (mfx::Settings& s) { filterOnly (s, r::cutoff.maximum, r::resonance.minimum); } },
+                { "ringing low-pass after its resonance at 192 kHz", 192000.0, Input::resonant, [&] (mfx::Settings& s) { filterOnly (s, r::cutoff.minimum, r::resonance.maximum); } },
+                { "pitch -12 at double speed at 192 kHz", 192000.0, Input::burst, [] (mfx::Settings& s) { s.pitch = -12.f; s.tapeSpeed = 2.f; } },
+            };
+            for (const auto& c : cases)
+            {
+                mfx::Settings s;
+                c.apply (s);
+                const double rate = c.rate;
+                auto engine = prepared (rate, s);
+                Stereo played (0);
+                if (c.input == Input::burst)
+                    played = fullScaleNoise ((int) rate / 10, 31);
+                else
+                {
+                    played = Stereo ((int) rate);
+                    const bool ceiling = c.input == Input::ceiling || c.input == Input::resonantCeiling || c.input == Input::nyquistCeiling;
+                    const float level = ceiling ? 1.0e4f : 1.f;
+                    for (int i = 0; i < played.size(); ++i)
+                    {
+                        float v = level;
+                        if (c.input == Input::resonant || c.input == Input::resonantCeiling)
+                            v *= (float) std::sin (2.0 * std::numbers::pi * s.cutoff * i / rate);
+                        else if (c.input == Input::nyquistCeiling)
+                            v *= (i & 1) != 0 ? 1.f : -1.f;
+                        played.left[(std::size_t) i] = v;
+                        played.right[(std::size_t) i] = -v;
+                    }
+                }
+                render (*engine, played);
+                const auto tailSamples = (long long) std::ceil (mfx::tailSeconds (s, rate) * rate);
+                const long long last = lastAudibleSample (*engine, tailSamples + (long long) rate);
+                expect (last >= 0 && last < tailSamples, c.name);
+                expect ((double) tailSamples < c.slack * (double) (last + 1), c.name);
+            }
+        }
+
+        beginTest ("Near a quarter of the rate, where the filter's poles sit at or near the origin, the output after sines of three steps and 24 lengths at the 1e4 ceiling reaches exact zero within the tail, which over-reports it by at most 16 samples");
+        {
+            namespace r = mfx::ranges;
+            constexpr int firstLength = 4085;
+            constexpr int lengths = 24;
+            constexpr long long overReport = 16;
+            struct Case
+            {
+                const char* name;
+                double rate;
+                float cutoff;
+            };
+            const Case cases[] = {
+                { "the top cutoff at 48 kHz", 48000.0, r::cutoff.maximum },
+                { "nine float steps above a quarter of 44.1 kHz", 44100.0, 11025.0088f },
+                { "just below a quarter of 44.1 kHz", 44100.0, 10936.8f },
+            };
+            for (const auto& c : cases)
+            {
+                mfx::Settings s;
+                s.feedback = 0.f;
+                s.cutoff = c.cutoff;
+                s.resonance = r::resonance.minimum;
+                s.bits = r::bits.minimum;
+                s.mix = 1.f;
+                const auto tailSamples = (long long) std::ceil (mfx::tailSeconds (s, c.rate) * c.rate);
+                long long last = -1;
+                for (int length = firstLength; length < firstLength + lengths; ++length)
+                    for (const double step : { 0.3, 1.1, 2.9 })
+                    {
+                        auto engine = prepared (c.rate, s);
+                        Stereo played (length);
+                        for (int i = 0; i < length; ++i)
+                        {
+                            const float v = 1.0e4f * (float) std::sin (step * i);
+                            played.left[(std::size_t) i] = v;
+                            played.right[(std::size_t) i] = -v;
+                        }
+                        render (*engine, played);
+                        last = std::max (last, lastAudibleSample (*engine, 8192));
+                    }
+                expect (last >= 0 && last < tailSamples, c.name);
+                expect (tailSamples <= last + 1 + overReport, c.name);
+            }
+        }
+
+        beginTest ("The tail reads a non-finite setting as its default and an out-of-range one as its range end");
+        {
+            namespace r = mfx::ranges;
+            const float nan = std::numeric_limits<float>::quiet_NaN();
+            const float inf = std::numeric_limits<float>::infinity();
+            struct Field
+            {
+                float mfx::Settings::* member;
+                mfx::Range range;
+            };
+            const Field fields[] = { { &mfx::Settings::cutoff, r::cutoff },       { &mfx::Settings::resonance, r::resonance },
+                                     { &mfx::Settings::feedback, r::feedback },   { &mfx::Settings::bpm, r::bpm },
+                                     { &mfx::Settings::tapeSpeed, r::tapeSpeed }, { &mfx::Settings::pitch, r::pitch },
+                                     { &mfx::Settings::mix, r::mix } };
+            const auto tail = [] (const mfx::Settings& s) { return mfx::tailSeconds (s, 48000.0); };
+            mfx::Settings base;
+            base.pitch = 5.f;
+            for (const auto& f : fields)
+            {
+                const auto with = [&] (float v)
+                {
+                    auto s = base;
+                    s.*(f.member) = v;
+                    return s;
+                };
+                expectEquals (tail (with (nan)), tail (with (f.range.initial)));
+                expectEquals (tail (with (inf)), tail (with (f.range.initial)));
+                expectEquals (tail (with (-inf)), tail (with (f.range.initial)));
+                expectEquals (tail (with (1.0e30f)), tail (with (f.range.maximum)));
+                expectEquals (tail (with (-1.0e30f)), tail (with (f.range.minimum)));
+            }
+            for (const int division : { -1000, 0, 5, 1000 })
+            {
+                auto s = base;
+                s.division = division;
+                auto limited = base;
+                limited.division = r::division.limit (division);
+                expectEquals (tail (s), tail (limited));
+            }
+        }
+
         beginTest ("A non-finite input sample is processed as silence and never reaches the feedback loop");
         {
             auto s = mfx::Settings {};
@@ -775,7 +981,7 @@ private:
             expect (identical (audio, Stereo (256)));
         }
 
-        beginTest ("Processing and control changes allocate nothing");
+        beginTest ("Processing, control changes and reset allocate nothing");
         {
             auto s = mfx::Settings {};
             s.pitch = 7.f;
@@ -790,6 +996,8 @@ private:
                 s.cutoff = 3000.f;
                 s.division = 4;
                 s.bits = 6;
+                processBlock (*engine, s, audio);
+                resetEngine (*engine);
                 processBlock (*engine, s, audio);
                 allocations = scope.count();
             }
@@ -807,10 +1015,11 @@ private:
             s.feedback = 0.8f;
             s.pingPong = true;
             s.division = 3;
+            s.bpm = 127.3f;
             const auto in = noise (24000, 17);
             auto fresh = in;
             render (*prepared (48000.0, s), fresh);
-            for (int warmupLength : { 4000, 10000 })
+            for (int warmupLength : { 4000, 10000, 300000 })
             {
                 auto used = prepared (48000.0, s);
                 auto warmup = noise (warmupLength, 13);
@@ -819,6 +1028,42 @@ private:
                 auto afterReset = in;
                 render (*used, afterReset);
                 expect (identical (afterReset, fresh));
+            }
+        }
+
+        beginTest ("After prepare and after reset, an impulse one sample later comes out exactly one sample later");
+        {
+            auto s = neutral();
+            s.feedback = 0.8f;
+            s.feedbackCutoff = 2000.f;
+            s.pingPong = true;
+            s.division = 3;
+            s.bpm = 127.3f;
+            constexpr int length = 40000;
+            auto response = [&] (int warmupLength, int at)
+            {
+                auto engine = prepared (48000.0, s);
+                if (warmupLength > 0)
+                {
+                    auto warmup = noise (warmupLength, 19);
+                    render (*engine, warmup);
+                    engine->reset();
+                }
+                Stereo audio (length);
+                audio.left[(std::size_t) at] = 1.f;
+                audio.right[(std::size_t) at] = -0.5f;
+                render (*engine, audio);
+                return audio;
+            };
+            for (int warmupLength : { 0, 300000 })
+            {
+                const auto early = response (warmupLength, 0);
+                const auto late = response (warmupLength, 1);
+                bool shifted = true;
+                for (int i = 0; i + 1 < length; ++i)
+                    shifted = shifted && late.left[(std::size_t) i + 1] == early.left[(std::size_t) i]
+                              && late.right[(std::size_t) i + 1] == early.right[(std::size_t) i];
+                expect (shifted);
             }
         }
     }

@@ -36,6 +36,15 @@ struct Settings
     bool limiter = ranges::limiter.initial;
 };
 
+inline constexpr float secondsPerMinute = 60.f;
+
+inline float beatsPerEcho (int division)
+{
+    return std::ldexp (1.f, 1 - ranges::division.limit (division));
+}
+
+double tailSeconds (const Settings& settings, double sampleRate);
+
 class Engine
 {
 public:
@@ -79,6 +88,7 @@ private:
     int delayMask = 0;
     int longestTap = 0;
     int writePosition = 0;
+    int writtenSinceReset = 0;
 };
 
 }
