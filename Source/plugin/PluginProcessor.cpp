@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
 
+#include "PluginEditor.h"
+
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -10,6 +12,7 @@ namespace mfxp
 namespace
 {
 constexpr int minimumBlockCapacity = 64;
+constexpr auto editorWidthKey = "editorWidth";
 
 bool isFiniteNumber (const juce::var& value)
 {
@@ -133,7 +136,11 @@ void Processor::handleBlock (juce::AudioBuffer<float>& buffer, bool bypassed)
 void Processor::getStateInformation (juce::MemoryBlock& destData)
 {
     if (auto xml = parameters.copyState().createXml())
+    {
+        if (const int width = editorWidth(); width > 0)
+            xml->setAttribute (editorWidthKey, width);
         copyXmlToBinary (*xml, destData);
+    }
 }
 
 void Processor::setStateInformation (const void* data, int sizeInBytes)
@@ -142,6 +149,11 @@ void Processor::setStateInformation (const void* data, int sizeInBytes)
     if (xml == nullptr || ! xml->hasTagName (parameters.state.getType()))
         return;
 
+    if (xml->hasAttribute (editorWidthKey))
+    {
+        savedEditorWidth.store (juce::jmax (0, xml->getIntAttribute (editorWidthKey)));
+        xml->removeAttribute (editorWidthKey);
+    }
     const juce::Identifier idKey { "id" };
     const juce::Identifier valueKey { "value" };
     auto tree = juce::ValueTree::fromXml (*xml);
@@ -153,6 +165,11 @@ void Processor::setStateInformation (const void* data, int sizeInBytes)
                 child.setProperty (valueKey, ranged->convertFrom0to1 (ranged->getDefaultValue()), nullptr);
         }
     parameters.replaceState (tree);
+}
+
+juce::AudioProcessorEditor* Processor::createEditor()
+{
+    return new Editor (*this);
 }
 
 }

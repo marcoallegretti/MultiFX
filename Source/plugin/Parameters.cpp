@@ -45,7 +45,7 @@ public:
 
 using Float = Abbreviated<juce::AudioParameterFloat>;
 using Integer = Abbreviated<Stepped>;
-using Toggle = Abbreviated<juce::AudioParameterBool>;
+using Boolean = Abbreviated<juce::AudioParameterBool>;
 using Choice = Abbreviated<juce::AudioParameterChoice>;
 
 float parseNumber (const juce::String& text)
@@ -111,7 +111,7 @@ std::unique_ptr<juce::AudioParameterInt> integer (const char* pid, const juce::S
 std::unique_ptr<juce::AudioParameterBool> toggle (const char* pid, const juce::String& name, const mfx::Switch& s,
                                                   const juce::String& shortName = {})
 {
-    return std::make_unique<Toggle> (shortName, juce::ParameterID { pid, 1 }, name, s.initial);
+    return std::make_unique<Boolean> (shortName, juce::ParameterID { pid, 1 }, name, s.initial);
 }
 
 }

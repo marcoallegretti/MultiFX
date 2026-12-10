@@ -802,7 +802,7 @@ private:
             }
         }
 
-        beginTest ("Near a quarter of the rate, where the filter's poles sit at or near the origin, the output after each of 72 sines at the 1e4 ceiling, in three steps and 24 lengths, reaches exact zero within the tail, which exceeds the latest of those endings by at most 16 samples");
+        beginTest ("Near a quarter of the rate, where the filter's poles sit at or near the origin, the output after each of 72 sines per case at the 1e4 ceiling, in three steps and 24 lengths, reaches exact zero within the tail, which exceeds the latest of those endings by at most 16 samples");
         {
             namespace r = mfx::ranges;
             constexpr int firstLength = 4085;
@@ -813,17 +813,20 @@ private:
                 const char* name;
                 double rate;
                 float cutoff;
+                bool highPass;
             };
             const Case cases[] = {
-                { "the top cutoff at 48 kHz", 48000.0, r::cutoff.maximum },
-                { "nine float steps above a quarter of 44.1 kHz", 44100.0, 11025.0088f },
-                { "10936.8 Hz at 44.1 kHz, where the uncapped tail has its thinnest margin", 44100.0, 10936.8f },
+                { "the top cutoff at 48 kHz", 48000.0, r::cutoff.maximum, false },
+                { "nine float steps above a quarter of 44.1 kHz", 44100.0, 11025.0088f, false },
+                { "10936.8 Hz at 44.1 kHz, where the uncapped tail has its thinnest margin", 44100.0, 10936.8f, false },
+                { "11018 Hz high-pass at 44.1 kHz, where the capped tail has its thinnest margin", 44100.0, 11018.f, true },
             };
             for (const auto& c : cases)
             {
                 mfx::Settings s;
                 s.feedback = 0.f;
                 s.cutoff = c.cutoff;
+                s.highPass = c.highPass;
                 s.resonance = r::resonance.minimum;
                 s.bits = r::bits.minimum;
                 s.mix = 1.f;

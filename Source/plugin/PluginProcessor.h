@@ -22,8 +22,8 @@ public:
     void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override { handleBlock (buffer, false); }
     void processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override { handleBlock (buffer, true); }
 
-    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
-    bool hasEditor() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
 
     const juce::String getName() const override { return "MultiFX"; }
     bool acceptsMidi() const override { return false; }
@@ -41,6 +41,8 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     juce::AudioProcessorValueTreeState& state() { return parameters; }
+    int editorWidth() const { return savedEditorWidth.load(); }
+    void setEditorWidth (int width) { savedEditorWidth.store (width); }
 
     static constexpr double bypassFadeSeconds = 0.02;
 
@@ -59,6 +61,7 @@ private:
     bool firstBlock = true;
     std::atomic<bool> prepared { false };
     std::atomic<bool> resetPending { false };
+    std::atomic<int> savedEditorWidth { 0 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Processor)
 };

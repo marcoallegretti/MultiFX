@@ -71,7 +71,10 @@ juce_add_plugin(MultiFX
 
 set(MFX_PLUGIN_SOURCES
     Source/plugin/Parameters.cpp
-    Source/plugin/PluginProcessor.cpp)
+    Source/plugin/PluginProcessor.cpp
+    Source/plugin/PluginEditor.cpp
+    Source/plugin/gui/Controls.cpp
+    Source/plugin/gui/Theme.cpp)
 
 set(MFX_PLUGIN_DEFINITIONS
     JUCE_WEB_BROWSER=0
@@ -107,7 +110,8 @@ target_sources(MultiFXTests PRIVATE
     Tests/ParityScenarios.cpp
     Tests/ParityTests.cpp
     Tests/ProcessorTests.cpp
-    Tests/HostingTests.cpp)
+    Tests/HostingTests.cpp
+    Tests/EditorTests.cpp)
 target_sources(MultiFXTests PRIVATE ${MFX_PLUGIN_SOURCES})
 target_include_directories(MultiFXTests PRIVATE Source)
 target_compile_definitions(MultiFXTests PRIVATE ${MFX_PLUGIN_DEFINITIONS} JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_PLUGINHOST_VST3=1
@@ -127,7 +131,7 @@ if(MFX_RTSAN)
     target_link_options(MultiFXTests PRIVATE -fsanitize=realtime)
 endif()
 
-foreach(category Smoothing Filters Modulation Transposer Engine Parity Processor)
+foreach(category Smoothing Filters Modulation Transposer Engine Parity Processor Editor)
     add_test(NAME ${category} COMMAND MultiFXTests ${category})
 endforeach()
 add_dependencies(MultiFXTests MultiFX_VST3)
