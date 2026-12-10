@@ -117,27 +117,19 @@ workflows:
           ditto "build/MultiFX_artefacts/Release/AU/$PRODUCT_NAME.component" \
             "$HOME/Library/Audio/Plug-Ins/Components/$PRODUCT_NAME.component"
           component="$HOME/Library/Audio/Plug-Ins/Components/$PRODUCT_NAME.component"
-          validate() {
-            local attempt
-            for attempt in 1 2 3; do
-              killall -9 AudioComponentRegistrar 2>/dev/null || true
-              sleep 5
-              if perl -e 'alarm 300; exec @ARGV' arch "$1" auval -v aufx Mfx1 IvdC; then return 0; fi
-              echo "auval $1 attempt $attempt failed" >&2
-            done
-            if sudo -n launchctl asuser "$(id -u)" /usr/bin/false; then echo 'launchctl asuser hides exit codes' >&2; return 1; fi
-            if perl -e 'alarm 300; exec @ARGV' sudo -n launchctl asuser "$(id -u)" sudo -n -H -u "$(id -un)" arch "$1" auval -v aufx Mfx1 IvdC; then return 0; fi
-            echo "auval $1 failed in the login session too" >&2
-            auval -a 2>&1 | grep -i ivdc || echo 'the component is not registered' >&2
-            codesign -dv --verbose=2 "$component" 2>&1 || true
-            log show --last 3m --style compact --predicate 'process == "AudioComponentRegistrar" OR process == "auvaltool"' 2>&1 | tail -n 60 || true
-            return 1
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          if sudo -n launchctl asuser "$(id -u)" /usr/bin/false; then echo 'launchctl asuser hides exit codes' >&2; exit 1; fi
+          in_session() {
+            local seconds=$1
+            shift
+            perl -e 'alarm shift; exec @ARGV or die "exec $ARGV[0]: $!\n"' "$seconds" \
+              sudo -n launchctl asuser "$(id -u)" sudo -n -H -u "$(id -un)" "$@"
           }
-          validate -arm64
-          validate -x86_64
+          in_session 300 arch -arm64 auval -v aufx Mfx1 IvdC
+          in_session 300 arch -x86_64 auval -v aufx Mfx1 IvdC
           binary=$(find "$WORK_DIR/pluginval" -type f -name pluginval | head -n 1)
-          "$binary" --strictness-level 10 --timeout-ms 120000 \
-            --validate "$HOME/Library/Audio/Plug-Ins/Components/$PRODUCT_NAME.component"
+          in_session 1800 "$binary" --strictness-level 10 --timeout-ms 120000 --validate "$component"
 
       - name: Sign and notarize
         script: |
