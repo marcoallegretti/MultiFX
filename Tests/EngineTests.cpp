@@ -802,7 +802,7 @@ private:
             }
         }
 
-        beginTest ("Near a quarter of the rate, where the filter's poles sit at or near the origin, the output after sines of three steps and 24 lengths at the 1e4 ceiling reaches exact zero within the tail, which over-reports it by at most 16 samples");
+        beginTest ("Near a quarter of the rate, where the filter's poles sit at or near the origin, the output after each of 72 sines at the 1e4 ceiling, in three steps and 24 lengths, reaches exact zero within the tail, which exceeds the latest of those endings by at most 16 samples");
         {
             namespace r = mfx::ranges;
             constexpr int firstLength = 4085;
@@ -817,7 +817,7 @@ private:
             const Case cases[] = {
                 { "the top cutoff at 48 kHz", 48000.0, r::cutoff.maximum },
                 { "nine float steps above a quarter of 44.1 kHz", 44100.0, 11025.0088f },
-                { "just below a quarter of 44.1 kHz", 44100.0, 10936.8f },
+                { "10936.8 Hz at 44.1 kHz, where the uncapped tail has its thinnest margin", 44100.0, 10936.8f },
             };
             for (const auto& c : cases)
             {

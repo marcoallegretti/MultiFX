@@ -19,8 +19,8 @@ constexpr float freezeLoopGain = 0.999f;
 constexpr float inputCeiling = 1.0e4f;
 constexpr double ringPeakFactor = 8.0;
 constexpr double filterSettleSamples = 3.0;
+constexpr double roundingMargin = 0.25;
 constexpr double transposerLongestTap = Transposer::window + Transposer::crossfade + 1.0;
-const double fastestFloatPoleDecay = 0.5 * std::log (1.0 / std::numeric_limits<float>::epsilon());
 
 int nextPowerOfTwo (int n)
 {
@@ -49,7 +49,9 @@ double tailSeconds (const Settings& s, double sampleRate)
     const double g = prewarp (pi / rate, ranges::cutoff.limit (s.cutoff));
     const double resonance = ranges::resonance.limit (s.resonance);
     const double k = 1.0 / resonance;
-    const double decayPerSample = std::min (0.5 * std::log ((1.0 + g * k + g * g) / (1.0 - g * k + g * g)), fastestFloatPoleDecay);
+    const double poleDecay = 0.5 * std::log ((1.0 + g * k + g * g) / (1.0 - g * k + g * g));
+    const double decayCeiling = 0.5 * std::log (roundingMargin / std::numeric_limits<float>::epsilon());
+    const double decayPerSample = std::min (poleDecay, decayCeiling);
     const double nepers = std::log (ringPeakFactor * inputCeiling * std::max (1.0, g) * std::max (resonance, k * k) / stateResidue);
     const double ring = ((nepers + std::log (nepers)) / decayPerSample + filterSettleSamples) / rate;
     const double feedback = ranges::feedback.limit (s.feedback);

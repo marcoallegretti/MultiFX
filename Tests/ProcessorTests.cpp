@@ -840,10 +840,14 @@ private:
             mfxp::Processor source;
             const auto original = saved (source);
             for (const auto& m : mappings())
-                for (const auto& [text, end] : { std::pair { "1e30", 1.f }, std::pair { "-1e30", 0.f } })
+                for (const auto& [text, end] : { std::pair { "3e38", 1.f }, std::pair { "-3e38", 0.f } })
                 {
                     auto xml = std::make_unique<juce::XmlElement> (*original);
-                    xml->getChildByAttribute ("id", m.id)->setAttribute ("value", text);
+                    auto* child = xml->getChildByAttribute ("id", m.id);
+                    expect (child != nullptr, m.id);
+                    if (child == nullptr)
+                        continue;
+                    child->setAttribute ("value", text);
                     mfxp::Processor target;
                     load (target, *xml);
                     expectEquals (parameter (target, m.id).getValue(), end, juce::String (m.id) + " " + text);
