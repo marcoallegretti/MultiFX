@@ -1,0 +1,235 @@
+workflows:
+  macos:
+    name: macOS
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      groups:
+        - macos_signing
+      vars:
+        RELEASE_VERSION: 1.0.0-rc1
+        PLUGINVAL_TAG: v1.0.4
+        PLUGINVAL_SHA_MACOS: 3c4c533bda0c5059eea3ddaea752d757ee2025041f0f47e6bcb0e87f6082b29f
+        PRODUCT_NAME: MultiFX
+        MACOS_MIN_VERSION: "11.0"
+        WORK_DIR: /tmp/multifx-work
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      xcode: latest
+    triggering:
+      events:
+        - tag
+      tag_patterns:
+        - pattern: "v*"
+          include: true
+      cancel_previous_builds: true
+    scripts:
+      - name: Check the version, the tag and the signing secrets
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          grep -q "^project(MultiFX VERSION ${RELEASE_VERSION%%-*} " CMakeLists.txt \
+            || { echo "CMakeLists.txt does not declare version ${RELEASE_VERSION%%-*}" >&2; exit 1; }
+          if [ -n "${CM_TAG:-}" ]; then
+            test "$CM_TAG" = "v$RELEASE_VERSION" || { echo "tag $CM_TAG does not match v$RELEASE_VERSION" >&2; exit 1; }
+            test -n "${MACOS_APPLICATION_P12_BASE64:-}" || { echo 'a release needs the Developer ID Application identity' >&2; exit 1; }
+            test -n "${MACOS_INSTALLER_P12_BASE64:-}" || { echo 'a release needs the Developer ID Installer identity' >&2; exit 1; }
+            if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+              git fetch --quiet --unshallow origin
+            fi
+            git fetch --quiet origin '+refs/heads/master:refs/remotes/origin/master'
+            git merge-base --is-ancestor HEAD origin/master || { echo "tag $CM_TAG is not on master" >&2; exit 1; }
+            ./Tools/CheckReleaseHistory.sh
+          fi
+          suffix=
+          [ -n "${MACOS_APPLICATION_P12_BASE64:-}" ] || suffix=-unsigned
+          echo "PACKAGE=$PRODUCT_NAME-$RELEASE_VERSION-macos-universal$suffix" >> "$CM_ENV"
+          rm -rf "$WORK_DIR"
+          mkdir -p "$WORK_DIR"
+
+      - name: Install the build tools
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          brew install cmake ninja
+          arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+          arch -x86_64 /usr/bin/true
+
+      - name: Provision signing identities
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [ -z "${MACOS_APPLICATION_P12_BASE64:-}" ]; then
+            echo 'no signing identity, building unsigned'
+            exit 0
+          fi
+          ./Tools/SetupMacSigning.sh | tee "$WORK_DIR/signing.env"
+          grep -E '^(SIGNING_IDENTITY|INSTALLER_IDENTITY|NOTARY_PROFILE)=' "$WORK_DIR/signing.env" >> "$CM_ENV"
+
+      - name: Configure
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMFX_INSTALL_AFTER_BUILD=OFF \
+            "-DCMAKE_OSX_ARCHITECTURES=x86_64;arm64" \
+            "-DCMAKE_OSX_DEPLOYMENT_TARGET=$MACOS_MIN_VERSION"
+
+      - name: Build
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cmake --build build --parallel 8 --target MultiFX_VST3 MultiFX_AU MultiFXTests
+
+      - name: Run tests
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          ctest --test-dir build --no-tests=error --output-on-failure
+
+      - name: Run the tests on the x86_64 slice
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          MFX_VST3="$PWD/build/MultiFX_artefacts/Release/VST3/$PRODUCT_NAME.vst3" \
+            arch -x86_64 build/MultiFXTests_artefacts/Release/MultiFXTests
+
+      - name: Validate VST3
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          curl -fsSL -o "$WORK_DIR/pluginval_macOS.zip" \
+            "https://github.com/Tracktion/pluginval/releases/download/$PLUGINVAL_TAG/pluginval_macOS.zip"
+          echo "$PLUGINVAL_SHA_MACOS  $WORK_DIR/pluginval_macOS.zip" | shasum -a 256 -c -
+          unzip -q "$WORK_DIR/pluginval_macOS.zip" -d "$WORK_DIR/pluginval"
+          binary=$(find "$WORK_DIR/pluginval" -type f -name pluginval | head -n 1)
+          test -n "$binary" || { echo 'pluginval executable was not found' >&2; exit 1; }
+          chmod +x "$binary"
+          "$binary" --strictness-level 10 --timeout-ms 120000 \
+            --validate "build/MultiFX_artefacts/Release/VST3/$PRODUCT_NAME.vst3"
+
+      - name: Validate Audio Unit
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          ditto "build/MultiFX_artefacts/Release/AU/$PRODUCT_NAME.component" \
+            "$HOME/Library/Audio/Plug-Ins/Components/$PRODUCT_NAME.component"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          auval -v aufx Mfx1 IvdC
+          arch -x86_64 auval -v aufx Mfx1 IvdC
+          binary=$(find "$WORK_DIR/pluginval" -type f -name pluginval | head -n 1)
+          "$binary" --strictness-level 10 --timeout-ms 120000 \
+            --validate "$HOME/Library/Audio/Plug-Ins/Components/$PRODUCT_NAME.component"
+
+      - name: Sign and notarize
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [ -z "${MACOS_APPLICATION_P12_BASE64:-}" ]; then
+            echo 'no signing identity, skipped'
+            exit 0
+          fi
+          : "${SIGNING_IDENTITY:?was not passed on}" "${NOTARY_PROFILE:?was not passed on}"
+          ./Tools/SignAndNotarizeMac.sh build/MultiFX_artefacts/Release "$SIGNING_IDENTITY" "$NOTARY_PROFILE"
+
+      - name: Build signed installer
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [ -z "${MACOS_INSTALLER_P12_BASE64:-}" ]; then
+            echo 'no installer identity, skipped'
+            exit 0
+          fi
+          : "${INSTALLER_IDENTITY:?was not passed on}" "${NOTARY_PROFILE:?was not passed on}"
+          ./Tools/PackageMacInstaller.sh build/MultiFX_artefacts/Release \
+            "$INSTALLER_IDENTITY" "$NOTARY_PROFILE" \
+            "$PWD/$PACKAGE.pkg"
+          shasum -a 256 "$PACKAGE.pkg" \
+            | sed 's| .*/| |' > "$PACKAGE.pkg.sha256"
+
+      - name: Install the package and check where the bundles land
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [ -z "${MACOS_INSTALLER_P12_BASE64:-}" ]; then
+            echo 'no installer identity, skipped'
+            exit 0
+          fi
+          : "${INSTALLER_IDENTITY:?was not passed on}" "${NOTARY_PROFILE:?was not passed on}"
+          package="$PACKAGE.pkg"
+          expanded="$WORK_DIR/expanded"
+          rm -rf "$expanded"
+          pkgutil --expand "$package" "$expanded"
+          for component in vst3 au; do
+            test -f "$expanded/$component.pkg/PackageInfo" || { echo "the package has no $component component" >&2; exit 1; }
+            if grep -q "<relocate>" "$expanded/$component.pkg/PackageInfo"; then
+              echo "the $component component can relocate its bundle" >&2; exit 1
+            fi
+          done
+          sudo installer -pkg "$package" -target /
+          for pair in "VST3/$PRODUCT_NAME.vst3:/Library/Audio/Plug-Ins/VST3" "AU/$PRODUCT_NAME.component:/Library/Audio/Plug-Ins/Components"; do
+            built="build/MultiFX_artefacts/Release/${pair%%:*}"
+            installed="${pair#*:}/$(basename "$built")"
+            test -d "$installed" || { echo "the installer did not place $installed" >&2; exit 1; }
+            codesign --verify --strict --verbose=2 "$installed"
+            diff -r "$built" "$installed" || { echo "$installed differs from the signed build" >&2; exit 1; }
+          done
+          signature=$(codesign -dv "$HOME/Library/Audio/Plug-Ins/Components/$PRODUCT_NAME.component" 2>&1)
+          grep -q "Signature=adhoc" <<< "$signature" \
+            || { echo 'the copy in the user Library is no longer the ad-hoc build' >&2; exit 1; }
+
+      - name: Package
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          staging="$WORK_DIR/$PRODUCT_NAME"
+          rm -rf "$staging"
+          mkdir -p "$staging"
+          for format in VST3 AU; do
+            ditto "build/MultiFX_artefacts/Release/$format" "$staging/$format"
+          done
+          ditto -c -k --sequesterRsrc --keepParent "$staging" \
+            "$PWD/$PACKAGE.zip"
+          shasum -a 256 "$PACKAGE.zip" \
+            | sed 's| .*/| |' > "$PACKAGE.zip.sha256"
+
+      - name: Verify the shipped bundles
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          unpacked="$WORK_DIR/unpacked"
+          rm -rf "$unpacked"
+          mkdir -p "$unpacked"
+          ditto -x -k "$PACKAGE.zip" "$unpacked"
+          for bundle in "$unpacked/$PRODUCT_NAME/VST3/$PRODUCT_NAME.vst3" "$unpacked/$PRODUCT_NAME/AU/$PRODUCT_NAME.component"; do
+            test -d "$bundle" || { echo "missing from the archive: $bundle" >&2; exit 1; }
+            binary=$(find "$bundle/Contents/MacOS" -type f | head -n 1)
+            test -n "$binary" || { echo "no executable in $bundle" >&2; exit 1; }
+            lipo "$binary" -verify_arch x86_64 arm64
+            minos=$(vtool -arch x86_64 -show-build "$binary" | awk '/minos|version/ { print $2 }' | head -n 1)
+            test "$minos" = "$MACOS_MIN_VERSION" || { echo "$bundle needs macOS $minos, not $MACOS_MIN_VERSION" >&2; exit 1; }
+            if [ -n "${MACOS_APPLICATION_P12_BASE64:-}" ]; then
+              codesign --verify --strict --verbose=2 "$bundle"
+              xcrun stapler validate "$bundle"
+              spctl --assess --type open --context context:primary-signature --verbose=4 "$bundle"
+            fi
+          done
+
+      - name: Check the artifacts
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          files="$PACKAGE.zip"
+          [ -z "${MACOS_INSTALLER_P12_BASE64:-}" ] || files="$files $PACKAGE.pkg"
+          for file in $files; do
+            test -f "$file" || { echo "missing artifact: $file" >&2; exit 1; }
+            shasum -a 256 -c "$file.sha256"
+          done
+    artifacts:
+      - MultiFX-*-macos-universal*.zip
+      - MultiFX-*-macos-universal*.zip.sha256
+      - MultiFX-*-macos-universal*.pkg
+      - MultiFX-*-macos-universal*.pkg.sha256
