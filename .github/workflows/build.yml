@@ -1,0 +1,439 @@
+name: Build
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+    inputs:
+      full_matrix:
+        description: Also build Windows and macOS without publishing a release
+        type: boolean
+        default: false
+      notary_status_only:
+        description: Only report recent notary submissions and build nothing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RELEASE_VERSION: 1.0.0-rc1
+  PLUGINVAL_TAG: v1.0.4
+  PLUGINVAL_SHA_LINUX: c01c49d8063965c4c2dea8324468336768f5c9139e0b1caebde14c2400b55352
+  PLUGINVAL_SHA_WINDOWS: c08e61ce3b96db41636f8ec7e76f4c7e2c13ebdac7fa1b5a1f52b4f32ec715ab
+  PLUGINVAL_SHA_MACOS: 3c4c533bda0c5059eea3ddaea752d757ee2025041f0f47e6bcb0e87f6082b29f
+  PRODUCT_NAME: MultiFX
+  MACOS_MIN_VERSION: "11.0"
+
+jobs:
+  gate:
+    name: Linux gate
+    if: github.event_name != 'workflow_dispatch' || inputs.notary_status_only != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag, its branch and the history
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          test "$GITHUB_REF_NAME" = "v$RELEASE_VERSION"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/master
+          ./Tools/CheckReleaseHistory.sh
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ccache libasound2-dev libcurl4-openssl-dev libfontconfig1-dev \
+            libfreetype6-dev libgl1-mesa-dev libjack-jackd2-dev libx11-dev libxcomposite-dev \
+            libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev ninja-build \
+            openbox xvfb
+
+      - name: Restore compiler cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/ccache
+          key: ccache-linux-${{ hashFiles('CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-linux-${{ hashFiles('CMakeLists.txt') }}-
+            ccache-linux-
+
+      - name: Check version consistency
+        run: |
+          numeric=${RELEASE_VERSION%%-*}
+          grep -q "^project(MultiFX VERSION $numeric " CMakeLists.txt
+
+      - name: Configure
+        env:
+          CCACHE_MAXSIZE: 500M
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMFX_INSTALL_AFTER_BUILD=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        env:
+          CCACHE_MAXSIZE: 500M
+        run: cmake --build build --parallel 4 --target MultiFX_VST3 MultiFXTests
+
+      - name: Run the editor tests without an X server
+        run: DISPLAY=:255 build/MultiFXTests_artefacts/Release/MultiFXTests Editor
+
+      - name: Run tests
+        run: xvfb-run -a ctest --test-dir build --no-tests=error --output-on-failure
+
+      - name: Validate VST3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$PLUGINVAL_TAG" --repo Tracktion/pluginval \
+            --pattern pluginval_Linux.zip --dir "$RUNNER_TEMP"
+          echo "$PLUGINVAL_SHA_LINUX  $RUNNER_TEMP/pluginval_Linux.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/pluginval_Linux.zip" -d "$RUNNER_TEMP/pluginval"
+          binary=$(find "$RUNNER_TEMP/pluginval" -type f -name pluginval | head -n 1)
+          test -n "$binary" || { echo 'pluginval executable was not found' >&2; exit 1; }
+          chmod +x "$binary"
+          xvfb-run -a "$binary" --strictness-level 10 --timeout-ms 120000 \
+            --validate "build/MultiFX_artefacts/Release/VST3/$PRODUCT_NAME.vst3"
+
+      - name: Package
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.full_matrix
+        run: |
+          archive="$PWD/$PRODUCT_NAME-$RELEASE_VERSION-linux-x64.zip"
+          (cd build/MultiFX_artefacts/Release && cmake -E tar cf "$archive" --format=zip -- VST3)
+          shasum -a 256 "$PRODUCT_NAME-$RELEASE_VERSION-linux-x64.zip" \
+            | sed 's| .*/| |' > "$PRODUCT_NAME-$RELEASE_VERSION-linux-x64.zip.sha256"
+
+      - name: Upload
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.full_matrix
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ env.PRODUCT_NAME }}-${{ env.RELEASE_VERSION }}-linux-x64
+          path: |
+            ${{ env.PRODUCT_NAME }}-${{ env.RELEASE_VERSION }}-linux-x64.zip
+            ${{ env.PRODUCT_NAME }}-${{ env.RELEASE_VERSION }}-linux-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  realtime:
+    name: Linux RealtimeSanitizer
+    if: github.event_name != 'workflow_dispatch' || inputs.notary_status_only != true
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install --yes ca-certificates clang cmake git pkgconf libasound2-dev \
+            libfontconfig1-dev libfreetype6-dev libgl1-mesa-dev libjack-jackd2-dev libx11-dev libxcomposite-dev \
+            libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev ninja-build xauth xvfb
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMFX_INSTALL_AFTER_BUILD=OFF -DMFX_RTSAN=ON \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+
+      - name: Build
+        run: cmake --build build --parallel 4 --target MultiFXTests MultiFXRealtimeProbe
+
+      - name: Check that RealtimeSanitizer stops an allocation
+        run: |
+          if build/MultiFXRealtimeProbe > probe.log 2>&1; then cat probe.log; exit 1; fi
+          grep "RealtimeSanitizer" probe.log
+          grep "malloc" probe.log
+
+      - name: Run the engine and processor tests under RealtimeSanitizer
+        run: |
+          xvfb-run -a build/MultiFXTests_artefacts/Release/MultiFXTests Engine
+          xvfb-run -a build/MultiFXTests_artefacts/Release/MultiFXTests Processor
+
+  windows:
+    name: Windows
+    needs: gate
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Configure
+        shell: pwsh
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DMFX_INSTALL_AFTER_BUILD=OFF
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config Release --parallel 4 --target MultiFX_VST3 MultiFXTests
+
+      - name: Run tests
+        shell: pwsh
+        run: ctest --test-dir build -C Release --no-tests=error --output-on-failure
+
+      - name: Validate VST3
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download $env:PLUGINVAL_TAG --repo Tracktion/pluginval --pattern pluginval_Windows.zip --dir $env:RUNNER_TEMP
+          $archive = Join-Path $env:RUNNER_TEMP 'pluginval_Windows.zip'
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash
+          if ($actual -ne $env:PLUGINVAL_SHA_WINDOWS) { throw "pluginval checksum mismatch: $actual" }
+          Expand-Archive -LiteralPath (Join-Path $env:RUNNER_TEMP 'pluginval_Windows.zip') -DestinationPath (Join-Path $env:RUNNER_TEMP 'pluginval') -Force
+          $validator = Get-ChildItem (Join-Path $env:RUNNER_TEMP 'pluginval') -Recurse -File -Filter pluginval.exe | Select-Object -First 1
+          if ($null -eq $validator) { throw 'pluginval executable was not found' }
+          # pluginval is a GUI binary: PowerShell waits for it and sets its exit code only when its output is piped.
+          & $validator.FullName --strictness-level 10 --timeout-ms 120000 --validate "build/MultiFX_artefacts/Release/VST3/$env:PRODUCT_NAME.vst3" | Out-Host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package
+        shell: pwsh
+        # Copied by name: MSVC leaves an import library and an export file beside the VST3.
+        run: |
+          $release = "build/MultiFX_artefacts/Release"
+          $staging = Join-Path $env:RUNNER_TEMP 'package'
+          Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction Ignore
+          New-Item -ItemType Directory -Path "$staging/VST3" | Out-Null
+          Copy-Item -LiteralPath "$release/VST3/$env:PRODUCT_NAME.vst3" -Destination "$staging/VST3" -Recurse
+          $archive = Join-Path $PWD "$env:PRODUCT_NAME-$env:RELEASE_VERSION-windows-x64.zip"
+          Push-Location $staging
+          cmake -E tar cf $archive --format=zip -- VST3
+          $result = $LASTEXITCODE
+          Pop-Location
+          if ($result -ne 0) { exit $result }
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText("$archive.sha256", "$hash  $([IO.Path]::GetFileName($archive))`n", [Text.UTF8Encoding]::new($false))
+
+      - name: Upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ env.PRODUCT_NAME }}-${{ env.RELEASE_VERSION }}-windows-x64
+          path: |
+            ${{ env.PRODUCT_NAME }}-${{ env.RELEASE_VERSION }}-windows-x64.zip
+            ${{ env.PRODUCT_NAME }}-${{ env.RELEASE_VERSION }}-windows-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    name: macOS
+    needs: gate
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)
+    runs-on: macos-14
+    timeout-minutes: 75
+    env:
+      HAS_APPLICATION_IDENTITY: ${{ secrets.MACOS_APPLICATION_P12_BASE64 != '' }}
+      HAS_INSTALLER_IDENTITY: ${{ secrets.MACOS_INSTALLER_P12_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Require signing for a release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          test "$HAS_APPLICATION_IDENTITY" = true || { echo 'a release needs the Developer ID Application identity' >&2; exit 1; }
+          test "$HAS_INSTALLER_IDENTITY" = true || { echo 'a release needs the Developer ID Installer identity' >&2; exit 1; }
+
+      - name: Provision signing identities
+        if: env.HAS_APPLICATION_IDENTITY == 'true'
+        env:
+          MACOS_APPLICATION_P12_BASE64: ${{ secrets.MACOS_APPLICATION_P12_BASE64 }}
+          MACOS_APPLICATION_P12_PASSWORD: ${{ secrets.MACOS_APPLICATION_P12_PASSWORD }}
+          MACOS_INSTALLER_P12_BASE64: ${{ secrets.MACOS_INSTALLER_P12_BASE64 }}
+          MACOS_INSTALLER_P12_PASSWORD: ${{ secrets.MACOS_INSTALLER_P12_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: ./Tools/SetupMacSigning.sh
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMFX_INSTALL_AFTER_BUILD=OFF \
+            "-DCMAKE_OSX_ARCHITECTURES=x86_64;arm64" \
+            "-DCMAKE_OSX_DEPLOYMENT_TARGET=$MACOS_MIN_VERSION"
+
+      - name: Build
+        run: cmake --build build --parallel 4 --target MultiFX_VST3 MultiFX_AU MultiFXTests
+
+      - name: Run tests
+        run: ctest --test-dir build --no-tests=error --output-on-failure
+
+      - name: Run the tests on the x86_64 slice
+        run: |
+          MFX_VST3="$PWD/build/MultiFX_artefacts/Release/VST3/$PRODUCT_NAME.vst3" \
+            arch -x86_64 build/MultiFXTests_artefacts/Release/MultiFXTests
+
+      - name: Validate VST3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$PLUGINVAL_TAG" --repo Tracktion/pluginval \
+            --pattern pluginval_macOS.zip --dir "$RUNNER_TEMP"
+          echo "$PLUGINVAL_SHA_MACOS  $RUNNER_TEMP/pluginval_macOS.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/pluginval_macOS.zip" -d "$RUNNER_TEMP/pluginval"
+          binary=$(find "$RUNNER_TEMP/pluginval" -type f -name pluginval | head -n 1)
+          test -n "$binary" || { echo 'pluginval executable was not found' >&2; exit 1; }
+          chmod +x "$binary"
+          "$binary" --strictness-level 10 --timeout-ms 120000 \
+            --validate "build/MultiFX_artefacts/Release/VST3/$PRODUCT_NAME.vst3"
+
+      - name: Validate Audio Unit
+        run: |
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          ditto "build/MultiFX_artefacts/Release/AU/$PRODUCT_NAME.component" \
+            "$HOME/Library/Audio/Plug-Ins/Components/$PRODUCT_NAME.component"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          auval -v aufx Mfx1 IvdC
+          arch -x86_64 auval -v aufx Mfx1 IvdC
+          binary=$(find "$RUNNER_TEMP/pluginval" -type f -name pluginval | head -n 1)
+          "$binary" --strictness-level 10 --timeout-ms 120000 \
+            --validate "$HOME/Library/Audio/Plug-Ins/Components/$PRODUCT_NAME.component"
+
+      - name: Sign and notarize
+        if: env.HAS_APPLICATION_IDENTITY == 'true'
+        run: ./Tools/SignAndNotarizeMac.sh build/MultiFX_artefacts/Release "$SIGNING_IDENTITY" "$NOTARY_PROFILE"
+
+      - name: Build signed installer
+        if: env.HAS_INSTALLER_IDENTITY == 'true'
+        run: |
+          ./Tools/PackageMacInstaller.sh build/MultiFX_artefacts/Release \
+            "$INSTALLER_IDENTITY" "$NOTARY_PROFILE" \
+            "$PWD/$PRODUCT_NAME-$RELEASE_VERSION-macos-universal.pkg"
+          shasum -a 256 "$PRODUCT_NAME-$RELEASE_VERSION-macos-universal.pkg" \
+            | sed 's| .*/| |' > "$PRODUCT_NAME-$RELEASE_VERSION-macos-universal.pkg.sha256"
+
+      - name: Install the package and check where the bundles land
+        if: env.HAS_INSTALLER_IDENTITY == 'true'
+        run: |
+          package="$PRODUCT_NAME-$RELEASE_VERSION-macos-universal.pkg"
+          expanded="$RUNNER_TEMP/expanded"
+          rm -rf "$expanded"
+          pkgutil --expand "$package" "$expanded"
+          for component in vst3 au; do
+            test -f "$expanded/$component.pkg/PackageInfo" || { echo "the package has no $component component" >&2; exit 1; }
+            if grep -q "<relocate>" "$expanded/$component.pkg/PackageInfo"; then
+              echo "the $component component can relocate its bundle" >&2; exit 1
+            fi
+          done
+          sudo installer -pkg "$package" -target /
+          for pair in "VST3/$PRODUCT_NAME.vst3:/Library/Audio/Plug-Ins/VST3" "AU/$PRODUCT_NAME.component:/Library/Audio/Plug-Ins/Components"; do
+            built="build/MultiFX_artefacts/Release/${pair%%:*}"
+            installed="${pair#*:}/$(basename "$built")"
+            test -d "$installed" || { echo "the installer did not place $installed" >&2; exit 1; }
+            codesign --verify --strict --verbose=2 "$installed"
+            diff -r "$built" "$installed" || { echo "$installed differs from the signed build" >&2; exit 1; }
+          done
+          codesign -dv "$HOME/Library/Audio/Plug-Ins/Components/$PRODUCT_NAME.component" 2>&1 | grep -q "Signature=adhoc" \
+            || { echo 'the copy in the user Library is no longer the ad-hoc build' >&2; exit 1; }
+
+      - name: Package
+        run: |
+          staging="$RUNNER_TEMP/$PRODUCT_NAME"
+          rm -rf "$staging"
+          mkdir -p "$staging"
+          for format in VST3 AU; do
+            ditto "build/MultiFX_artefacts/Release/$format" "$staging/$format"
+          done
+          ditto -c -k --sequesterRsrc --keepParent "$staging" \
+            "$PWD/$PRODUCT_NAME-$RELEASE_VERSION-macos-universal.zip"
+          shasum -a 256 "$PRODUCT_NAME-$RELEASE_VERSION-macos-universal.zip" \
+            | sed 's| .*/| |' > "$PRODUCT_NAME-$RELEASE_VERSION-macos-universal.zip.sha256"
+
+      - name: Verify the shipped bundles
+        run: |
+          unpacked="$RUNNER_TEMP/unpacked"
+          rm -rf "$unpacked"
+          mkdir -p "$unpacked"
+          ditto -x -k "$PRODUCT_NAME-$RELEASE_VERSION-macos-universal.zip" "$unpacked"
+          for bundle in "$unpacked/$PRODUCT_NAME/VST3/$PRODUCT_NAME.vst3" "$unpacked/$PRODUCT_NAME/AU/$PRODUCT_NAME.component"; do
+            test -d "$bundle" || { echo "missing from the archive: $bundle" >&2; exit 1; }
+            binary=$(find "$bundle/Contents/MacOS" -type f | head -n 1)
+            test -n "$binary" || { echo "no executable in $bundle" >&2; exit 1; }
+            lipo "$binary" -verify_arch x86_64 arm64
+            minos=$(vtool -arch x86_64 -show-build "$binary" | awk '/minos|version/ { print $2 }' | head -n 1)
+            test "$minos" = "$MACOS_MIN_VERSION" || { echo "$bundle needs macOS $minos, not $MACOS_MIN_VERSION" >&2; exit 1; }
+            if [ "$HAS_APPLICATION_IDENTITY" = true ]; then
+              codesign --verify --strict --verbose=2 "$bundle"
+              xcrun stapler validate "$bundle"
+              spctl --assess --type open --context context:primary-signature --verbose=4 "$bundle"
+            fi
+          done
+
+      - name: Upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ env.PRODUCT_NAME }}-${{ env.RELEASE_VERSION }}-macos-universal
+          path: |
+            ${{ env.PRODUCT_NAME }}-${{ env.RELEASE_VERSION }}-macos-universal.zip
+            ${{ env.PRODUCT_NAME }}-${{ env.RELEASE_VERSION }}-macos-universal.zip.sha256
+            ${{ env.PRODUCT_NAME }}-${{ env.RELEASE_VERSION }}-macos-universal.pkg
+            ${{ env.PRODUCT_NAME }}-${{ env.RELEASE_VERSION }}-macos-universal.pkg.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  notary-status:
+    name: Notary service status
+    if: github.event_name == 'workflow_dispatch' && inputs.notary_status_only
+    runs-on: macos-14
+    timeout-minutes: 15
+    steps:
+      - name: Report recent submissions
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          xcrun notarytool store-credentials notary-status \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
+          xcrun notarytool history --keychain-profile notary-status
+
+  publish:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [gate, realtime, windows, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Download artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify artifacts
+        working-directory: dist
+        run: |
+          test -f "$PRODUCT_NAME-$RELEASE_VERSION-macos-universal.pkg" || { echo 'signed macOS installer is missing' >&2; exit 1; }
+          sha256sum --check ./*.sha256
+          sha256sum ./*.zip ./*.pkg > SHA256SUMS.txt
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          case "$RELEASE_VERSION" in
+            *-rc*|*-beta*|*-alpha*) flags+=(--prerelease) ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.pkg dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$PRODUCT_NAME $RELEASE_VERSION" "${flags[@]}"

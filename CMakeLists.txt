@@ -126,9 +126,12 @@ target_link_libraries(MultiFXTests
         mfx_exact_float_comparison)
 
 if(MFX_RTSAN)
-    target_compile_definitions(MultiFXTests PRIVATE MFX_RTSAN=1)
-    target_compile_options(MultiFXTests PRIVATE -fsanitize=realtime -Wno-function-effects)
-    target_link_options(MultiFXTests PRIVATE -fsanitize=realtime)
+    add_executable(MultiFXRealtimeProbe Tests/RealtimeProbe.cpp)
+    foreach(target MultiFXTests MultiFXRealtimeProbe)
+        target_compile_definitions(${target} PRIVATE MFX_RTSAN=1)
+        target_compile_options(${target} PRIVATE -fsanitize=realtime -Wno-function-effects)
+        target_link_options(${target} PRIVATE -fsanitize=realtime)
+    endforeach()
 endif()
 
 foreach(category Smoothing Filters Modulation Transposer Engine Parity Processor Editor)
