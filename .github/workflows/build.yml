@@ -366,7 +366,10 @@ jobs:
             test -d "$bundle" || { echo "missing from the archive: $bundle" >&2; exit 1; }
             binary=$(find "$bundle/Contents/MacOS" -type f | head -n 1)
             test -n "$binary" || { echo "no executable in $bundle" >&2; exit 1; }
-            lipo "$binary" -verify_arch x86_64 arm64
+            archs=" $(lipo -archs "$binary") "
+            for arch in x86_64 arm64; do
+              case "$archs" in *" $arch "*) ;; *) echo "$bundle lacks $arch, has$archs" >&2; exit 1 ;; esac
+            done
             minos=$(vtool -arch x86_64 -show-build "$binary" | awk '/minos|version/ { print $2 }' | head -n 1)
             test "$minos" = "$MACOS_MIN_VERSION" || { echo "$bundle needs macOS $minos, not $MACOS_MIN_VERSION" >&2; exit 1; }
             if [ "$HAS_APPLICATION_IDENTITY" = true ]; then
