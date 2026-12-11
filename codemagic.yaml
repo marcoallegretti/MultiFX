@@ -139,7 +139,7 @@ workflows:
             echo 'no signing identity, skipped'
             exit 0
           fi
-          : "${SIGNING_IDENTITY:?was not passed on}" "${NOTARY_PROFILE:?was not passed on}"
+          : "${SIGNING_IDENTITY:?was not passed on}" "${NOTARY_PROFILE:?was not passed on}" "${SIGNING_KEYCHAIN_PASSWORD:?was not passed on}"
           ./Tools/SignAndNotarizeMac.sh build/MultiFX_artefacts/Release "$SIGNING_IDENTITY" "$NOTARY_PROFILE"
 
       - name: Build signed installer
@@ -150,7 +150,7 @@ workflows:
             echo 'no installer identity, skipped'
             exit 0
           fi
-          : "${INSTALLER_IDENTITY:?was not passed on}" "${NOTARY_PROFILE:?was not passed on}"
+          : "${INSTALLER_IDENTITY:?was not passed on}" "${NOTARY_PROFILE:?was not passed on}" "${SIGNING_KEYCHAIN_PASSWORD:?was not passed on}"
           ./Tools/PackageMacInstaller.sh build/MultiFX_artefacts/Release \
             "$INSTALLER_IDENTITY" "$NOTARY_PROFILE" \
             "$PWD/$PACKAGE.pkg"

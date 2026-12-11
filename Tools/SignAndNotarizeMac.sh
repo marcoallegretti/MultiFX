@@ -18,11 +18,20 @@ for bundle in "$VST3" "$AU"; do
     [ -e "$bundle" ] || fail "Missing artifact $bundle"
 done
 
+if [ -n "${SIGNING_KEYCHAIN_PASSWORD:-}" ]; then
+    security unlock-keychain -p "$SIGNING_KEYCHAIN_PASSWORD" "${SIGNING_KEYCHAIN:?SIGNING_KEYCHAIN is not set}"
+fi
+
 security find-identity -v -p codesigning | grep -F "$SIGNING_IDENTITY" >/dev/null \
     || fail "Signing identity was not found in the keychain"
 
 for bundle in "$VST3" "$AU"; do
-    codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$bundle"
+    if ! codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$bundle"; then
+        security list-keychains -d user || true
+        security default-keychain -d user || true
+        [ -n "${SIGNING_KEYCHAIN:-}" ] && security show-keychain-info "$SIGNING_KEYCHAIN" || true
+        fail "codesign failed for $(basename "$bundle")"
+    fi
     codesign --verify --strict --verbose=2 "$bundle"
 done
 

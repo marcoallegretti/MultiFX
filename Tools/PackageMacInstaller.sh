@@ -15,6 +15,10 @@ VERSION=${RELEASE_VERSION:?RELEASE_VERSION is not set}
 PKG_VERSION="${VERSION%%-*}"
 MIN_MACOS=${MACOS_MIN_VERSION:?MACOS_MIN_VERSION is not set}
 
+if [ -n "${SIGNING_KEYCHAIN_PASSWORD:-}" ]; then
+    security unlock-keychain -p "$SIGNING_KEYCHAIN_PASSWORD" "${SIGNING_KEYCHAIN:?SIGNING_KEYCHAIN is not set}"
+fi
+
 [ -n "$INSTALLER_IDENTITY" ] || fail "Installer identity must not be empty"
 security find-identity -v | grep -F "$INSTALLER_IDENTITY" >/dev/null \
     || fail "Installer identity was not found in the keychain"

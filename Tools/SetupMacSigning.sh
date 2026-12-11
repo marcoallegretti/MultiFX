@@ -22,7 +22,7 @@ KEYCHAIN_PASSWORD=$(openssl rand -base64 24)
 security delete-keychain "$KEYCHAIN" 2>/dev/null || true
 security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
 # Without this the keychain relocks mid-build and codesign fails at random.
-security set-keychain-settings -lut 21600 "$KEYCHAIN"
+security set-keychain-settings -ut 21600 "$KEYCHAIN"
 security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
 security list-keychains -d user -s "$KEYCHAIN" "$HOME/Library/Keychains/login.keychain-db"
 # notarytool resolves --keychain-profile against the default keychain, so the
@@ -64,9 +64,19 @@ echo "INSTALLER_IDENTITY=$INSTALLER_IDENTITY"
 echo "NOTARY_PROFILE=$NOTARY_PROFILE"
 
 if [ -n "${GITHUB_ENV:-}" ]; then
+    echo "::add-mask::$KEYCHAIN_PASSWORD"
     {
+        echo "SIGNING_KEYCHAIN=$KEYCHAIN"
+        echo "SIGNING_KEYCHAIN_PASSWORD=$KEYCHAIN_PASSWORD"
         echo "SIGNING_IDENTITY=$SIGNING_IDENTITY"
         echo "INSTALLER_IDENTITY=$INSTALLER_IDENTITY"
         echo "NOTARY_PROFILE=$NOTARY_PROFILE"
     } >> "$GITHUB_ENV"
+fi
+
+if [ -n "${CM_ENV:-}" ]; then
+    {
+        echo "SIGNING_KEYCHAIN=$KEYCHAIN"
+        echo "SIGNING_KEYCHAIN_PASSWORD=$KEYCHAIN_PASSWORD"
+    } >> "$CM_ENV"
 fi
