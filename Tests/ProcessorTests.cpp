@@ -67,6 +67,22 @@ void playBypassed (mfxp::Processor& p, juce::AudioBuffer<float>& buffer, juce::M
     p.processBlockBypassed (buffer, midi);
 }
 
+struct HostTempo final : juce::AudioPlayHead
+{
+    explicit HostTempo (double b) : bpm (b) {}
+
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo info;
+        if (known)
+            info.setBpm (bpm);
+        return info;
+    }
+
+    double bpm;
+    bool known = true;
+};
+
 void hostReset (mfxp::Processor& p) noexcept MFX_NONBLOCKING
 {
     p.reset();
@@ -127,7 +143,6 @@ const std::vector<Mapping>& mappings()
         { id::ringAmount, 0.25f, 0.75f, [] (const mfx::Settings& s) { return s.ringAmount; }, 0.f },
         { id::stutterRate, 9.5f, 2.5f, [] (const mfx::Settings& s) { return s.stutterRate; }, 0.f },
         { id::stutterAmount, 0.75f, 0.4f, [] (const mfx::Settings& s) { return s.stutterAmount; }, 0.f },
-        { id::bpm, 97.3f, 151.7f, [] (const mfx::Settings& s) { return s.bpm; }, 0.f },
         { id::division, 3.f, 0.f, [] (const mfx::Settings& s) { return (float) s.division; }, (float) mfx::ranges::division.minimum },
         { id::feedback, 0.63f, 0.37f, [] (const mfx::Settings& s) { return s.feedback; }, 0.f },
         { id::pitch, -7.f, 5.f, [] (const mfx::Settings& s) { return s.pitch; }, 0.f },
@@ -168,6 +183,7 @@ public:
         mapping();
         processing();
         bypass();
+        tempo();
         state();
         tail();
     }
@@ -196,7 +212,6 @@ private:
             { id::ringAmount, text ("Ring Mod Quantit\xc3\xa0"), "Ring Mod", 0.f, 1.f, 0.f, 0.01f, 0 },
             { id::stutterRate, text ("Stutter Velocit\xc3\xa0"), "Stutter", 1.f, 16.f, 4.f, 0.1f, 0 },
             { id::stutterAmount, text ("Stutter Quantit\xc3\xa0"), "Stutter", 0.f, 1.f, 0.f, 0.01f, 0 },
-            { id::bpm, "BPM", "Delay", 60.f, 200.f, 128.f, 0.1f, 0 },
             { id::division, "Divisione", "Delay", 0.f, 3.f, 1.f, 1.f, 4 },
             { id::feedback, "Feedback", "Delay", 0.f, 0.95f, 0.5f, 0.01f, 0 },
             { id::pitch, "Pitch", "Delay", -12.f, 12.f, 0.f, 1.f, 25 },
@@ -252,7 +267,7 @@ private:
                 { mfxp::id::cutoff, "Cutoff" },          { mfxp::id::resonance, "Rison." },           { mfxp::id::highPass, "P. alto" },
                 { mfxp::id::drive, "Drive" },            { mfxp::id::ringFrequency, "RingFreq" },     { mfxp::id::ringAmount, text ("Ring Qt\xc3\xa0") },
                 { mfxp::id::stutterRate, "Stut Vel" },   { mfxp::id::stutterAmount, text ("Stut Qt\xc3\xa0") },
-                { mfxp::id::bpm, "BPM" },                { mfxp::id::division, "Divis." },            { mfxp::id::feedback, "Feedback" },
+                { mfxp::id::division, "Divis." },            { mfxp::id::feedback, "Feedback" },
                 { mfxp::id::pitch, "Pitch" },            { mfxp::id::tapeSpeed, "V.nastro" },         { mfxp::id::feedbackCutoff, "Filt. FB" },
                 { mfxp::id::pingPong, "PingPong" },      { mfxp::id::freeze, "Freeze" },              { mfxp::id::bits, "Bit" },
                 { mfxp::id::mix, "Mix" },                { mfxp::id::outputGain, "Volume" },          { mfxp::id::limiter, "Limiter" },
@@ -316,7 +331,6 @@ private:
         expectEquals (shown (id::drive, 12.3f), juce::String ("12.3"));
         expectEquals (shown (id::ringAmount, 0.5f), juce::String ("50 %"));
         expectEquals (shown (id::stutterRate, 4.f), juce::String ("4.0 Hz"));
-        expectEquals (shown (id::bpm, 128.f), juce::String ("128.0"));
         expectEquals (mfxp::divisionNames().joinIntoString (" "), juce::String ("1/4 1/8 1/16 1/32"));
         expectEquals (shown (id::division, 1.f), juce::String ("1/8"));
         expectEquals (shown (id::pitch, 7.f), juce::String ("+7 st"));
@@ -760,6 +774,181 @@ private:
         }
     }
 
+    int firstEcho (mfxp::Processor& p, int length)
+    {
+        juce::MidiBuffer midi;
+        juce::AudioBuffer<float> recorded (2, length);
+        recorded.clear();
+        constexpr int block = 512;
+        for (int pos = 0; pos < length; pos += block)
+        {
+            juce::AudioBuffer<float> buffer (2, block);
+            buffer.clear();
+            if (pos == 0)
+                for (int ch = 0; ch < 2; ++ch)
+                    buffer.setSample (ch, 0, 1.f);
+            play (p, buffer, midi);
+            for (int ch = 0; ch < 2; ++ch)
+                recorded.copyFrom (ch, pos, buffer, ch, 0, juce::jmin (block, length - pos));
+        }
+        const auto loudest = [&recorded] (int from, int to)
+        {
+            int at = from;
+            for (int i = from; i < to; ++i)
+                if (std::abs (recorded.getSample (0, i)) > std::abs (recorded.getSample (0, at)))
+                    at = i;
+            return at;
+        };
+        constexpr int dryWindow = 256;
+        return loudest (dryWindow, length) - loudest (0, dryWindow);
+    }
+
+    void tempo()
+    {
+        namespace r = mfx::ranges;
+        const auto expected = [] (double bpm, int division)
+        { return mfx::secondsPerMinute * mfx::beatsPerEcho (division) / bpm * rate; };
+        const auto fresh = [] (mfxp::Processor& p, int divisionIndex)
+        {
+            set (p, mfxp::id::feedback, 0.5f);
+            set (p, mfxp::id::mix, 1.f);
+            set (p, mfxp::id::division, (float) divisionIndex);
+            prepare (p, rate, 512);
+        };
+
+        beginTest ("The delay has no tempo control of its own: no parameter and no control is about BPM or tempo");
+        {
+            mfxp::Processor p;
+            for (auto* param : p.getParameters())
+            {
+                const auto name = param->getName (64).toLowerCase();
+                expect (! name.contains ("bpm") && ! name.contains ("tempo"), name);
+            }
+        }
+
+        beginTest ("Each division echoes on the host's tempo, from 20 to 999 BPM");
+        for (const double bpm : { 20.0, 74.0, 93.5, 128.0, 174.0, 999.0 })
+            for (int index = 0; index < 4; ++index)
+            {
+                const double want = expected (bpm, index + r::division.minimum);
+                mfxp::Processor p;
+                fresh (p, index);
+                HostTempo host (bpm);
+                p.setPlayHead (&host);
+                const int got = firstEcho (p, (int) want + 2048);
+                expect (std::abs (got - want) <= 4.0, juce::String (bpm) + " BPM, division " + juce::String (index) + ": echo at " + juce::String (got) + ", expected " + juce::String (want));
+            }
+
+        beginTest ("When the host changes tempo, the next echoes follow it");
+        {
+            mfxp::Processor p;
+            fresh (p, 0);
+            HostTempo host (90.0);
+            p.setPlayHead (&host);
+            firstEcho (p, (int) expected (90.0, 1) + 1024);
+            host.bpm = 140.0;
+            const double want = expected (140.0, 1);
+            expectLessOrEqual (std::abs (firstEcho (p, (int) want + 2048) - want), 4.0);
+        }
+
+        beginTest ("A host that stops sending its tempo leaves the delay on the last tempo it sent; a host that never sends one gets 128 BPM");
+        {
+            mfxp::Processor p;
+            fresh (p, 0);
+            HostTempo host (100.0);
+            p.setPlayHead (&host);
+            firstEcho (p, (int) expected (100.0, 1) + 1024);
+            host.known = false;
+            const double want = expected (100.0, 1);
+            expectLessOrEqual (std::abs (firstEcho (p, (int) want + 2048) - want), 4.0);
+
+            mfxp::Processor alone;
+            fresh (alone, 0);
+            const double fallback = expected (r::bpm.initial, 1);
+            expectLessOrEqual (std::abs (firstEcho (alone, (int) fallback + 2048) - fallback), 4.0);
+        }
+
+        beginTest ("A host tempo outside 20 to 999 BPM is held at the nearest end; a non-finite, zero or negative one is ignored and the last good tempo kept");
+        {
+            for (const auto& [sent, held] : { std::pair { 5.0, 20.0 }, std::pair { 2000.0, 999.0 } })
+            {
+                mfxp::Processor p;
+                fresh (p, 0);
+                HostTempo host (sent);
+                p.setPlayHead (&host);
+                const double want = expected (held, 1);
+                expectLessOrEqual (std::abs (firstEcho (p, (int) want + 2048) - want), 4.0);
+                expectEquals (p.settings().bpm, (float) held);
+            }
+            {
+                mfxp::Processor p;
+                fresh (p, 0);
+                HostTempo host (1.0e300);
+                p.setPlayHead (&host);
+                juce::AudioBuffer<float> silence (2, 512);
+                silence.clear();
+                juce::MidiBuffer midi;
+                play (p, silence, midi);
+                expectEquals (p.settings().bpm, r::bpm.maximum);
+            }
+            const double invalid[] = { std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
+                                       -std::numeric_limits<double>::infinity(), 0.0, -120.0 };
+            for (const double sent : invalid)
+            {
+                mfxp::Processor p;
+                fresh (p, 0);
+                HostTempo host (100.0);
+                p.setPlayHead (&host);
+                juce::AudioBuffer<float> silence (2, 512);
+                silence.clear();
+                juce::MidiBuffer midi;
+                play (p, silence, midi);
+                host.bpm = sent;
+                play (p, silence, midi);
+                expectEquals (p.settings().bpm, 100.f, juce::String (sent));
+            }
+        }
+
+        beginTest ("The tempo is followed while bypassed too");
+        {
+            mfxp::Processor p;
+            fresh (p, 0);
+            HostTempo host (20.0);
+            p.setPlayHead (&host);
+            juce::AudioBuffer<float> silence (2, 512);
+            silence.clear();
+            juce::MidiBuffer midi;
+            playBypassed (p, silence, midi);
+            expectEquals (p.settings().bpm, 20.f);
+        }
+
+        beginTest ("A saved state that still holds a BPM value loads without it and is saved without it");
+        {
+            mfxp::Processor p;
+            set (p, mfxp::id::feedback, 0.83f);
+            juce::MemoryBlock saved;
+            p.getStateInformation (saved);
+            set (p, mfxp::id::feedback, 0.2f);
+            auto xml = juce::AudioProcessor::getXmlFromBinary (saved.getData(), (int) saved.getSize());
+            expect (xml != nullptr);
+            if (xml == nullptr)
+                return;
+            auto* old = new juce::XmlElement ("PARAM");
+            old->setAttribute ("id", "bpm");
+            old->setAttribute ("value", 140.0);
+            xml->insertChildElement (old, 0);
+            juce::MemoryBlock withBpm;
+            juce::AudioProcessor::copyXmlToBinary (*xml, withBpm);
+            p.setStateInformation (withBpm.getData(), (int) withBpm.getSize());
+            juce::MemoryBlock again;
+            p.getStateInformation (again);
+            auto reloaded = juce::AudioProcessor::getXmlFromBinary (again.getData(), (int) again.getSize());
+            expect (reloaded != nullptr && reloaded->getChildByAttribute ("id", "bpm") == nullptr);
+            expect (! p.state().state.getChildWithProperty ("id", "bpm").isValid());
+            expectWithinAbsoluteError (valueOf (p, mfxp::id::feedback), 0.83f, 1.0e-6f);
+        }
+    }
+
     void state()
     {
         auto saved = [] (mfxp::Processor& p)
@@ -876,13 +1065,24 @@ private:
 
     void tail()
     {
-        beginTest ("The host is told the engine's tail, endless while frozen, empty at zero mix and capped to a sample count a host can hold");
+        beginTest ("The host is told the engine's tail at the slowest tempo, whatever tempo the host sends, since hosts ask before the first block; endless while frozen, empty at zero mix and capped to a sample count a host can hold");
         {
             mfxp::Processor p;
             prepare (p, rate, 512);
             applySecond (p);
             set (p, mfxp::id::freeze, 0.f);
-            const auto settings = [&p] { return mfxp::ParameterSet (p.state()).settings(); };
+            const auto settings = [&p]
+            {
+                auto s = mfxp::ParameterSet (p.state()).settings();
+                s.bpm = mfx::ranges::bpm.minimum;
+                return s;
+            };
+            HostTempo fast (mfx::ranges::bpm.maximum);
+            p.setPlayHead (&fast);
+            juce::AudioBuffer<float> block (2, 512);
+            block.clear();
+            juce::MidiBuffer blockMidi;
+            play (p, block, blockMidi);
             expectEquals (p.getTailLengthSeconds(), mfx::tailSeconds (settings(), rate));
             set (p, mfxp::id::freeze, 1.f);
             expect (std::isinf (p.getTailLengthSeconds()));
@@ -894,12 +1094,13 @@ private:
             mfxp::Processor slow;
             prepare (slow, fastest, 512);
             set (slow, mfxp::id::feedback, r::feedback.maximum);
-            set (slow, mfxp::id::bpm, r::bpm.minimum);
             set (slow, mfxp::id::division, 0.f);
             set (slow, mfxp::id::tapeSpeed, r::tapeSpeed.minimum);
             set (slow, mfxp::id::pitch, 7.f);
             const double cap = (double) std::numeric_limits<int>::max() / fastest;
-            expectGreaterThan (mfx::tailSeconds (mfxp::ParameterSet (slow.state()).settings(), fastest), cap);
+            auto slowest = mfxp::ParameterSet (slow.state()).settings();
+            slowest.bpm = r::bpm.minimum;
+            expectGreaterThan (mfx::tailSeconds (slowest, fastest), cap);
             expectEquals (slow.getTailLengthSeconds(), cap);
         }
 

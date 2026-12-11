@@ -44,7 +44,7 @@ inline constexpr Range ringFrequency { 20.f, 2000.f, 200.f };
 inline constexpr Range ringAmount { 0.f, 1.f, 0.f };
 inline constexpr Range stutterRate { 1.f, 16.f, 4.f };
 inline constexpr Range stutterAmount { 0.f, 1.f, 0.f };
-inline constexpr Range bpm { 60.f, 200.f, 128.f };
+inline constexpr Range bpm { 20.f, 999.f, 128.f };
 inline constexpr IntegerRange division { 1, 4, 2 };
 inline constexpr Range feedback { 0.f, 0.95f, 0.5f };
 inline constexpr Range pitch { -12.f, 12.f, 0.f };

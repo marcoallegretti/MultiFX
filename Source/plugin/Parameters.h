@@ -17,7 +17,6 @@ namespace id
     inline constexpr auto ringAmount = "ringAmount";
     inline constexpr auto stutterRate = "stutterRate";
     inline constexpr auto stutterAmount = "stutterAmount";
-    inline constexpr auto bpm = "bpm";
     inline constexpr auto division = "division";
     inline constexpr auto feedback = "feedback";
     inline constexpr auto pitch = "pitch";
@@ -51,7 +50,6 @@ private:
     std::atomic<float>* ringAmount;
     std::atomic<float>* stutterRate;
     std::atomic<float>* stutterAmount;
-    std::atomic<float>* bpm;
     std::atomic<float>* division;
     std::atomic<float>* feedback;
     std::atomic<float>* pitch;

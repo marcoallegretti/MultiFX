@@ -152,7 +152,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
                                          amount (id::stutterAmount, text ("Stutter Quantit\xc3\xa0"), r::stutterAmount, text ("Stut Qt\xc3\xa0"))));
 
     layout.add (std::make_unique<Group> ("delay", "Delay", "|",
-                                         plain (id::bpm, "BPM", r::bpm, 0.1f, {}, 1),
                                          std::make_unique<Choice> ("Divis.", juce::ParameterID { id::division, 1 }, "Divisione", divisionNames(),
                                                                    r::division.initial - r::division.minimum),
                                          amount (id::feedback, "Feedback", r::feedback),
@@ -190,7 +189,6 @@ ParameterSet::ParameterSet (juce::AudioProcessorValueTreeState& state)
     ringAmount = get (id::ringAmount);
     stutterRate = get (id::stutterRate);
     stutterAmount = get (id::stutterAmount);
-    bpm = get (id::bpm);
     division = get (id::division);
     feedback = get (id::feedback);
     pitch = get (id::pitch);
@@ -224,7 +222,6 @@ mfx::Settings ParameterSet::settings() const
     s.ringAmount = value (ringAmount);
     s.stutterRate = value (stutterRate);
     s.stutterAmount = value (stutterAmount);
-    s.bpm = value (bpm);
     s.division = integer (division, r::division.initial - r::division.minimum) + r::division.minimum;
     s.feedback = value (feedback);
     s.pitch = (float) integer (pitch, (int) r::pitch.initial);

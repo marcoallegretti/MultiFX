@@ -92,12 +92,12 @@ public:
             expect (dynamic_cast<E*> (editor.get()) != nullptr);
         }
 
-        beginTest ("Each of the 20 parameters has exactly one control, inside the panel named after its group, captioned with its name or the last words of it, and no two controls overlap; the panels run in signal order");
+        beginTest ("Each of the 19 parameters has exactly one control, inside the panel named after its group, captioned with its name or the last words of it, and no two controls overlap; the panels run in signal order");
         {
             mfxp::Processor p;
             E editor (p);
-            expectEquals (p.getParameters().size(), 20);
-            expectEquals (editor.getChildComponent (0)->getNumChildComponents(), 20);
+            expectEquals (p.getParameters().size(), 19);
+            expectEquals (editor.getChildComponent (0)->getNumChildComponents(), 19);
             juce::Array<juce::Rectangle<int>> placed;
             for (auto* param : p.getParameters())
             {
@@ -251,7 +251,7 @@ public:
                         expect (box->findColour (juce::Label::outlineColourId).isTransparent());
                         expect (box->findColour (juce::Label::backgroundColourId).isTransparent());
                     }
-            expectEquals (boxes, 15);
+            expectEquals (boxes, 14);
         }
 
         beginTest ("The value arc of Pitch starts at its middle and that of Volume uscita at 0 dB, four fifths along; every other dial's at its range start");

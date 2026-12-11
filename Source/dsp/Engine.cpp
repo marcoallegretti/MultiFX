@@ -90,7 +90,8 @@ void Engine::prepare (double sampleRate, const Settings& settings)
         s->setPole (smoothingPole (rate));
     tapeSpeed.setPole (tapeSpeedPole (rate));
 
-    const int capacity = nextPowerOfTwo ((int) (2.f * rate) + 3);
+    const double slowestEcho = secondsPerMinute * beatsPerEcho (ranges::division.minimum) / (ranges::bpm.minimum * ranges::tapeSpeed.minimum);
+    const int capacity = nextPowerOfTwo ((int) std::ceil (slowestEcho * rate) + 3);
     delayLeft.assign ((std::size_t) capacity, 0.f);
     delayRight.assign ((std::size_t) capacity, 0.f);
     delayMask = capacity - 1;

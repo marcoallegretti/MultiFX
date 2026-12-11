@@ -19,7 +19,7 @@ public:
     ~Editor() override;
 
     static constexpr int margin = 8, headerHeight = 32, gap = 6, padding = 6, titleHeight = 20;
-    static constexpr int cellWidth = 76, rowHeight = 88, columns = 13, devices = 7;
+    static constexpr int cellWidth = 76, rowHeight = 88, columns = 12, devices = 7;
     static constexpr int canvasWidth = 2 * margin + columns * cellWidth + devices * 2 * padding + (devices - 1) * gap;
     static constexpr int canvasHeight = headerHeight + titleHeight + 2 * padding + 2 * rowHeight + margin;
     static constexpr int minimumWidth = canvasWidth * 3 / 4;

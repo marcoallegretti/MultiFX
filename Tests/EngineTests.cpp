@@ -173,15 +173,15 @@ private:
                     expectWithinAbsoluteError (echoOffset (rate, s), tempoDelay (rate, division, s.bpm, speed) + 1.0 + dampingDelay (rate, s.feedbackCutoff), 0.1);
                 }
 
-        beginTest ("The slowest echo, 60 BPM at quarter notes and half tape speed, fits at 42 kHz, at 768 kHz and on both sides of a buffer size boundary");
-        for (double rate : { 42000.0, 65534.75, 65535.25, 768000.0 })
+        beginTest ("The slowest echo, 20 BPM at quarter notes and half tape speed, fits at 42 kHz, at 768 kHz and on both sides of a buffer size boundary");
+        for (double rate : { 42000.0, 43689.9, 43690.25, 768000.0 })
         {
             auto s = neutral();
             s.feedback = 0.5f;
-            s.bpm = 60.f;
+            s.bpm = 20.f;
             s.division = 1;
             s.tapeSpeed = 0.5f;
-            expectWithinAbsoluteError (echoOffset (rate, s), 2.0 * rate + 1.0 + dampingDelay (rate, s.feedbackCutoff), 0.1);
+            expectWithinAbsoluteError (echoOffset (rate, s), 6.0 * rate + 1.0 + dampingDelay (rate, s.feedbackCutoff), 0.1);
         }
     }
 
@@ -574,7 +574,7 @@ private:
             expect (s.limiter);
         }
 
-        beginTest ("Settings beyond their range behave exactly like the FAUST limits");
+        beginTest ("Settings beyond their range behave exactly like the FAUST limits, except the tempo, which the host sets anywhere from 20 to 999 BPM");
         {
             using Set = void (*) (mfx::Settings&, float);
             struct Limit
@@ -591,7 +591,7 @@ private:
                 { [] (mfx::Settings& s, float v) { s.ringAmount = v; }, 0.f, 1.f },
                 { [] (mfx::Settings& s, float v) { s.stutterRate = v; }, 1.f, 16.f },
                 { [] (mfx::Settings& s, float v) { s.stutterAmount = v; }, 0.f, 1.f },
-                { [] (mfx::Settings& s, float v) { s.bpm = v; }, 60.f, 200.f },
+                { [] (mfx::Settings& s, float v) { s.bpm = v; }, 20.f, 999.f },
                 { [] (mfx::Settings& s, float v) { s.division = (int) v; }, 1.f, 4.f },
                 { [] (mfx::Settings& s, float v) { s.feedback = v; }, 0.f, 0.95f },
                 { [] (mfx::Settings& s, float v) { s.pitch = v; }, -12.f, 12.f },
@@ -723,7 +723,7 @@ private:
             expectEquals (loud, 0);
         }
 
-        beginTest ("After bursts, held, resonant and Nyquist inputs up to the 1e4 ceiling, the output reaches exact zero within the tail, which over-reports it by less than 60 %, or twice through the pitch shifter at the shortest echo, from 22.05 to 192 kHz");
+        beginTest ("After bursts, held, resonant and Nyquist inputs up to the 1e4 ceiling, the output reaches exact zero within the tail, which over-reports it by less than 60 %, or two and a half times through the pitch shifter at the 999 BPM shortest echo, from 22.05 to 192 kHz");
         {
             namespace r = mfx::ranges;
             enum class Input { burst, held, ceiling, resonant, resonantCeiling, nyquistCeiling };
@@ -764,7 +764,7 @@ private:
                 { "slow high-pass after held input at 44.1 kHz", 44100.0, Input::held, [&] (mfx::Settings& s) { filterOnly (s, r::cutoff.minimum, r::resonance.minimum); s.highPass = true; } },
                 { "ringing high-pass at the top cutoff after its resonance at 44.1 kHz", 44100.0, Input::resonant, [&] (mfx::Settings& s) { filterOnly (s, r::cutoff.maximum, r::resonance.maximum); s.highPass = true; } },
                 { "shortest echo through the pitch shifter at 44.1 kHz after held input", 44100.0, Input::held,
-                  [] (mfx::Settings& s) { s.pitch = r::pitch.minimum; shortestEcho (s); s.feedback = r::feedback.maximum; }, 2.0 },
+                  [] (mfx::Settings& s) { s.pitch = r::pitch.minimum; shortestEcho (s); s.feedback = r::feedback.maximum; }, 2.5 },
                 { "critically damped cutoff above Nyquist after Nyquist input at the 1e4 ceiling at 22.05 kHz", 22050.0, Input::nyquistCeiling, [&] (mfx::Settings& s) { filterOnly (s, r::cutoff.maximum, r::resonance.minimum); } },
                 { "ringing low-pass after its resonance at 192 kHz", 192000.0, Input::resonant, [&] (mfx::Settings& s) { filterOnly (s, r::cutoff.minimum, r::resonance.maximum); } },
                 { "pitch -12 at double speed at 192 kHz", 192000.0, Input::burst, [] (mfx::Settings& s) { s.pitch = -12.f; s.tapeSpeed = 2.f; } },

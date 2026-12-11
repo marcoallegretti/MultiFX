@@ -41,6 +41,7 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     juce::AudioProcessorValueTreeState& state() { return parameters; }
+    mfx::Settings settings() const;
     int editorWidth() const { return savedEditorWidth.load(); }
     void setEditorWidth (int width) { savedEditorWidth.store (width); }
 
@@ -50,6 +51,7 @@ private:
     void handleBlock (juce::AudioBuffer<float>& buffer, bool bypassed);
     void render (juce::AudioBuffer<float>& buffer, bool bypassed);
     void copyMonoInput (juce::AudioBuffer<float>& buffer) const;
+    void followHostTempo();
 
     juce::AudioProcessorValueTreeState parameters;
     ParameterSet parameterSet;
@@ -62,6 +64,7 @@ private:
     std::atomic<bool> prepared { false };
     std::atomic<bool> resetPending { false };
     std::atomic<int> savedEditorWidth { 0 };
+    std::atomic<float> hostTempo { mfx::ranges::bpm.initial };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Processor)
 };

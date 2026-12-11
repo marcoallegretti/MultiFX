@@ -34,6 +34,21 @@ double energy (const juce::AudioBuffer<float>& audio, int start, int end)
     return sum;
 }
 
+struct HostTempo final : juce::AudioPlayHead
+{
+    explicit HostTempo (double b) : bpm (b) {}
+
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo info;
+        info.setBpm (bpm);
+        info.setIsPlaying (true);
+        return info;
+    }
+
+    double bpm;
+};
+
 class HostingTests final : public juce::UnitTest
 {
 public:
@@ -55,7 +70,9 @@ public:
         expectEquals (description.manufacturerName, juce::String ("Ivan de Carolis"));
 
         parameterIds();
-        echo();
+        echo (nullptr, mfx::ranges::bpm.initial);
+        HostTempo host (93.0);
+        echo (&host, host.bpm);
         endlessTail();
         restoredState();
     }
@@ -83,7 +100,7 @@ private:
 
     void parameterIds()
     {
-        beginTest ("The host sees the 20 parameters under their IDs and nothing else of the plug-in's");
+        beginTest ("The host sees the 19 parameters under their IDs and nothing else of the plug-in's");
         auto instance = load();
         if (instance == nullptr)
             return;
@@ -99,14 +116,16 @@ private:
                               juce::String ("the host sees another ID for ") + parameterId);
     }
 
-    void echo()
+    void echo (juce::AudioPlayHead* head, double bpm)
     {
-        beginTest ("The hosted plug-in returns an impulse as an echo one echo period later, 60 dB louder than the 2032 samples before it");
+        beginTest (juce::String (head != nullptr ? "At the host's tempo of " + juce::String (bpm) + " BPM" : "With no tempo from the host, at " + juce::String (bpm) + " BPM")
+                   + ", the hosted plug-in returns an impulse as an echo one echo period later, 60 dB louder than the 2032 samples before it");
         auto instance = load();
         if (instance == nullptr)
             return;
+        instance->setPlayHead (head);
         namespace r = mfx::ranges;
-        const int period = (int) std::lround (mfx::secondsPerMinute * mfx::beatsPerEcho (r::division.initial) / r::bpm.initial * rate);
+        const int period = (int) std::lround (mfx::secondsPerMinute * mfx::beatsPerEcho (r::division.initial) / bpm * rate);
         const int blocks = period / block + 2;
         juce::AudioBuffer<float> recorded (2, blocks * block);
         for (int b = 0; b < blocks; ++b)
@@ -192,7 +211,7 @@ private:
         { "cutoff", "Cutoff" }, { "resonance", "Risonanza" }, { "highPass", "Passa-alto" }, { "drive", "Drive" },
         { "ringFrequency", "Ring Mod Frequenza" }, { "ringAmount", "Ring Mod Quantit\xc3\xa0" },
         { "stutterRate", "Stutter Velocit\xc3\xa0" }, { "stutterAmount", "Stutter Quantit\xc3\xa0" },
-        { "bpm", "BPM" }, { "division", "Divisione" }, { "feedback", "Feedback" }, { "pitch", "Pitch" },
+        { "division", "Divisione" }, { "feedback", "Feedback" }, { "pitch", "Pitch" },
         { "tapeSpeed", "Velocit\xc3\xa0 nastro" }, { "feedbackCutoff", "Filtro feedback" }, { "pingPong", "Ping-Pong" },
         { "freeze", "Freeze" }, { "bits", "Bit" }, { "mix", "Mix" }, { "outputGain", "Volume uscita" }, { "limiter", "Limiter" }
     };

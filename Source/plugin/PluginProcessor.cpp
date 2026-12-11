@@ -40,7 +40,7 @@ void Processor::prepareToPlay (double sampleRate, int samplesPerBlock)
         prepared = false;
         return;
     }
-    engine.prepare (sampleRate, parameterSet.settings());
+    engine.prepare (sampleRate, settings());
     dryCopy.setSize (2, juce::jmax (minimumBlockCapacity, samplesPerBlock));
     fadeStep = 1.f / (float) juce::jmax (1, (int) std::lround (bypassFadeSeconds * sampleRate));
     firstBlock = true;
@@ -64,10 +64,27 @@ bool Processor::isBusesLayoutSupported (const BusesLayout& layouts) const
 double Processor::getTailLengthSeconds() const
 {
     const double rate = getSampleRate();
-    const double tail = mfx::tailSeconds (parameterSet.settings(), rate);
+    auto slowest = parameterSet.settings();
+    slowest.bpm = mfx::ranges::bpm.minimum;
+    const double tail = mfx::tailSeconds (slowest, rate);
     if (! std::isfinite (tail) || ! (rate > 0.0))
         return tail;
     return std::min (tail, (double) std::numeric_limits<int>::max() / rate);
+}
+
+mfx::Settings Processor::settings() const
+{
+    auto s = parameterSet.settings();
+    s.bpm = hostTempo.load (std::memory_order_relaxed);
+    return s;
+}
+
+void Processor::followHostTempo()
+{
+    if (auto* head = getPlayHead())
+        if (const auto position = head->getPosition())
+            if (const auto bpm = position->getBpm(); bpm.hasValue() && std::isfinite (*bpm) && *bpm > 0.0)
+                hostTempo.store ((float) juce::jlimit ((double) mfx::ranges::bpm.minimum, (double) mfx::ranges::bpm.maximum, *bpm), std::memory_order_relaxed);
 }
 
 void Processor::copyMonoInput (juce::AudioBuffer<float>& buffer) const
@@ -82,7 +99,8 @@ void Processor::render (juce::AudioBuffer<float>& buffer, bool bypassed)
     auto* left = buffer.getWritePointer (0);
     auto* right = buffer.getWritePointer (1);
 
-    if (std::exchange (firstBlock, false))
+    const bool starting = std::exchange (firstBlock, false);
+    if (starting)
         processedShare = bypassed ? 0.f : 1.f;
 
     if (bypassed)
@@ -93,8 +111,8 @@ void Processor::render (juce::AudioBuffer<float>& buffer, bool bypassed)
             return;
     }
 
-    engine.setSettings (parameterSet.settings());
-    if (resetPending.exchange (false))
+    engine.setSettings (settings());
+    if (resetPending.exchange (false) || starting)
         engine.reset();
 
     if (! bypassed && processedShare >= 1.f)
@@ -129,6 +147,7 @@ void Processor::handleBlock (juce::AudioBuffer<float>& buffer, bool bypassed)
     if (buffer.getNumSamples() == 0 || buffer.getNumChannels() < 2)
         return;
     copyMonoInput (buffer);
+    followHostTempo();
     if (prepared.load (std::memory_order_relaxed))
         render (buffer, bypassed);
 }
@@ -157,6 +176,9 @@ void Processor::setStateInformation (const void* data, int sizeInBytes)
     const juce::Identifier idKey { "id" };
     const juce::Identifier valueKey { "value" };
     auto tree = juce::ValueTree::fromXml (*xml);
+    for (int i = tree.getNumChildren(); --i >= 0;)
+        if (tree.getChild (i).hasType ("PARAM") && parameters.getParameter (tree.getChild (i).getProperty (idKey).toString()) == nullptr)
+            tree.removeChild (i, nullptr);
     for (auto* parameter : getParameters())
         if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (parameter))
         {
